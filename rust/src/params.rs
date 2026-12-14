@@ -137,7 +137,7 @@ impl Default for DspParams {
             bass_mono_freq_hz: 140.0,
             output_ceiling_dbtp: -1.0,
             agc_freeze_db: -42.0,
-            agc_max_range_db: 6.0,
+            agc_max_range_db: 12.0,
             band_coupling_pct: 68.0,
             bass_clip_pct: 50.0,
             clipper_softness_pct: 48.0,
@@ -196,7 +196,7 @@ impl DspParams {
         self.bass_mono_freq_hz = sanitize(self.bass_mono_freq_hz, 120.0, 40.0, 300.0);
         self.output_ceiling_dbtp = sanitize(self.output_ceiling_dbtp, -1.0, -6.0, -0.1);
         self.agc_freeze_db = sanitize(self.agc_freeze_db, -42.0, -60.0, -25.0);
-        self.agc_max_range_db = sanitize(self.agc_max_range_db, 6.0, 0.0, 18.0);
+        self.agc_max_range_db = sanitize(self.agc_max_range_db, 12.0, 0.0, 24.0);
         self.band_coupling_pct = sanitize(self.band_coupling_pct, 65.0, 0.0, 100.0);
         self.bass_clip_pct = sanitize(self.bass_clip_pct, 50.0, 0.0, 100.0);
         self.clipper_softness_pct = sanitize(self.clipper_softness_pct, 40.0, 0.0, 100.0);

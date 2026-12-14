@@ -179,11 +179,9 @@ impl DerivedControls {
         let mid_bass_db = p.mid_bass_db as f64;
         let ceiling_lin = db_to_lin(p.output_ceiling_dbtp as f64);
 
-        // Stage 5: Two-band AGC timings & cap
+        // Stage 5: Two-band AGC timings & cap (independent of multiband Range so AGC always has full ±24 dB headroom)
         let agc_speed_mult = 2.0 * (0.20_f64).powf(agc_speed_norm);
-        let agc_limit_db = (p.agc_max_range_db as f64)
-            .clamp(0.0, 18.0)
-            .min(18.0 * range_norm);
+        let agc_limit_db = (p.agc_max_range_db as f64).clamp(0.0, 24.0);
         let agc_persist_ticks = ((p.agc_gate_persist_ms as f64 * 0.001) * ctrl_fs).round() as u64;
 
         // Stage 7: Pre-multiband WB1 progressive glue compressor

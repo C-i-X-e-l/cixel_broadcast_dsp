@@ -23,7 +23,7 @@ DEFAULT_PRESET = "studio_punch"
 # Built-in factory presets
 PRESETS: dict[str, dict[str, Any]] = {
     # Default baseline: always-present punchy deep & mid bass, mono bass < 140 Hz,
-    # focused multiband stereo, gentle 6 dB AGC cap, smooth bright highs (never shrill)
+    # focused multiband stereo, +/- 12 dB AGC range, smooth bright highs (never shrill)
     "studio_punch": {
         "enabled": True,
         "keep_volume_normalization": True,
@@ -47,7 +47,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "agc_gate_slow_db": -30.0,
         "agc_freeze_db": -42.0,
         "agc_gate_persist_ms": 450.0,
-        "agc_max_range_db": 6.0,
+        "agc_max_range_db": 12.0,
         "agc_speed_pct": 30.0,
         "agc_sidechain_hpf_hz": 120.0,
         "band_coupling_pct": 68.0,
@@ -96,7 +96,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "agc_gate_slow_db": -30.0,
         "agc_freeze_db": -42.0,
         "agc_gate_persist_ms": 400.0,
-        "agc_max_range_db": 6.0,
+        "agc_max_range_db": 12.0,
         "agc_speed_pct": 35.0,
         "agc_sidechain_hpf_hz": 120.0,
         "band_coupling_pct": 65.0,
@@ -145,7 +145,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "agc_gate_slow_db": -32.0,
         "agc_freeze_db": -44.0,
         "agc_gate_persist_ms": 450.0,
-        "agc_max_range_db": 6.0,
+        "agc_max_range_db": 12.0,
         "agc_speed_pct": 30.0,
         "agc_sidechain_hpf_hz": 110.0,
         "band_coupling_pct": 72.0,
@@ -194,7 +194,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "agc_gate_slow_db": -28.0,
         "agc_freeze_db": -40.0,
         "agc_gate_persist_ms": 350.0,
-        "agc_max_range_db": 8.0,
+        "agc_max_range_db": 14.0,
         "agc_speed_pct": 48.0,
         "agc_sidechain_hpf_hz": 130.0,
         "band_coupling_pct": 58.0,
@@ -243,7 +243,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "agc_gate_slow_db": -34.0,
         "agc_freeze_db": -46.0,
         "agc_gate_persist_ms": 600.0,
-        "agc_max_range_db": 5.0,
+        "agc_max_range_db": 10.0,
         "agc_speed_pct": 22.0,
         "agc_sidechain_hpf_hz": 100.0,
         "band_coupling_pct": 80.0,
@@ -292,7 +292,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "agc_gate_slow_db": -36.0,
         "agc_freeze_db": -48.0,
         "agc_gate_persist_ms": 600.0,
-        "agc_max_range_db": 4.0,
+        "agc_max_range_db": 10.0,
         "agc_speed_pct": 20.0,
         "agc_sidechain_hpf_hz": 90.0,
         "band_coupling_pct": 90.0,
@@ -341,7 +341,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "agc_gate_slow_db": -32.0,
         "agc_freeze_db": -44.0,
         "agc_gate_persist_ms": 450.0,
-        "agc_max_range_db": 10.0,
+        "agc_max_range_db": 16.0,
         "agc_speed_pct": 38.0,
         "agc_sidechain_hpf_hz": 120.0,
         "band_coupling_pct": 70.0,
@@ -412,7 +412,7 @@ class BroadcastDspConfig:
     agc_gate_slow_db: float = -30.0
     agc_freeze_db: float = -42.0
     agc_gate_persist_ms: float = 450.0
-    agc_max_range_db: float = 6.0
+    agc_max_range_db: float = 12.0
     agc_speed_pct: float = 30.0
     agc_sidechain_hpf_hz: float = 120.0
 
@@ -478,7 +478,7 @@ class BroadcastDspConfig:
         if self.agc_gate_slow_db < self.agc_freeze_db + 2.0:
             self.agc_gate_slow_db = min(-15.0, self.agc_freeze_db + 2.0)
         self.agc_gate_persist_ms = _clamp(self.agc_gate_persist_ms, 50.0, 1500.0)
-        self.agc_max_range_db = _clamp(self.agc_max_range_db, 0.0, 18.0)
+        self.agc_max_range_db = _clamp(self.agc_max_range_db, 0.0, 24.0)
         self.agc_speed_pct = _clamp(self.agc_speed_pct, 0.0, 100.0)
         self.agc_sidechain_hpf_hz = _clamp(self.agc_sidechain_hpf_hz, 20.0, 300.0)
 

@@ -410,6 +410,7 @@ mod tests {
     fn test_bass_clipper_zero_notch_around_130_150hz_when_not_clipping() {
         let fs = 44100;
         let mut p = DspParams::default();
+        p.agc_enabled = 0;
         p.range_pct = 0.0;
         p.power_pct = 0.0;
         p.deep_bass_db = 0.0;

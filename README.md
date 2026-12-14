@@ -35,7 +35,7 @@ The processor runs **post-crossfade** on the continuous stream (once per source/
 ### Built-in Presets
 | Preset | Character |
 |---|---|
-| **Studio Punch (Focused)** *(Default)* | Always-present punchy deep & mid bass, mono bass `< 140 Hz`, focused multiband stereo, gentle `6 dB` AGC cap, smooth bright highs |
+| **Studio Punch (Focused)** *(Default)* | Always-present punchy deep & mid bass, mono bass `< 140 Hz`, focused multiband stereo, `±12 dB` automatic gain range (up to `24 dB`), smooth bright highs |
 | **Modern Radio (Dense)** | Crisp, dense, forward-presence modern radio sound (`-1.0 dBTP`) |
 | **Classic FM (Balanced)** | Warm hit-radio polish with extra dynamic breathing room |
 | **Punchy CHR / High Energy** | Maximum density, fast progressive release, tight kick & bass punch |

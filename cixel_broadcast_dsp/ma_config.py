@@ -253,9 +253,9 @@ TRANSLATION_ENTRIES: dict[str, str] = {
     ),
     f"core.streams.config_entries.{CONF_BCAST_AGC_MAX_RANGE}.label": "Automatic gain max range (dB)",
     f"core.streams.config_entries.{CONF_BCAST_AGC_MAX_RANGE}.description": (
-        "Hard plus/minus limit on how far the front-end volume leveler can boost or cut (separate "
-        "from multiband Range). Use 3 to 6 dB for gentle leveling that will not undo crossfades, "
-        "or 12 to 18 dB for music libraries with uneven track volumes."
+        "Hard plus/minus limit on how far the front-end volume leveler can boost or cut "
+        "(independent of multiband Range). Use 3 to 6 dB for gentle leveling on pre-normalized "
+        "streams, or 12 to 24 dB for un-normalized libraries and wide volume swings."
     ),
     f"core.streams.config_entries.{CONF_BCAST_FINAL_DRIVE}.label": "Final drive (dB)",
     f"core.streams.config_entries.{CONF_BCAST_FINAL_DRIVE}.description": (
@@ -736,7 +736,7 @@ def build_broadcast_dsp_entries(mass: Any = None) -> list[Any]:
         ConfigEntry(
             key=CONF_BCAST_AGC_MAX_RANGE,
             type=ConfigEntryType.INTEGER,
-            range=(0, 18),
+            range=(0, 24),
             default_value=int(round(_DEFAULT_CFG.agc_max_range_db)),
             advanced=False,
             **common_agc,
