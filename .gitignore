@@ -12,6 +12,6 @@ rust/target/
 *.m4a
 *.amx
 *.pdf
-cixel_broadcast_dsp/native/*.dll
-cixel_broadcast_dsp/native/*.so
-cixel_broadcast_dsp/native/*.dylib
+cixpack_stream_dsp/native/*.dll
+cixpack_stream_dsp/native/*.so
+cixpack_stream_dsp/native/*.dylib

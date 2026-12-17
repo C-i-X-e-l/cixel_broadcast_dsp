@@ -8,8 +8,8 @@ from collections.abc import AsyncGenerator
 from dataclasses import replace
 from typing import Any
 
-from .ma_config import resolve_player_broadcast_config
-from .native_bridge import BroadcastDspEngine
+from .ma_config import resolve_player_stream_config
+from .native_bridge import StreamDspEngine
 from .pcm import bytes_per_sample
 
 LOGGER = logging.getLogger(__name__)
@@ -35,7 +35,7 @@ def _pcm_format_string(pcm_format: Any) -> str:
     return "f32le"
 
 
-async def wrap_broadcast_dsp_stream(
+async def wrap_stream_dsp_stream(
     mass: Any,
     player_id: str | None,
     audio_input: AsyncGenerator[bytes, None],
@@ -47,7 +47,7 @@ async def wrap_broadcast_dsp_stream(
     Wrap a post-crossfade raw PCM async generator with the stateful 7-band Rust DSP engine.
 
     - Runs once per continuous queue/source stream so synced output groups receive an
-      identical phase-locked, gain-locked broadcast feed at 1x CPU cost.
+      identical phase-locked, gain-locked stream feed at 1x CPU cost.
     - Supports live mid-stream OFF <-> ON toggling and slider/preset morphing (~25 ms ramp)
       with zero clicks and zero stream/AirPlay restarts, even if playback started while disabled.
     - Preserves exact PCM frame boundaries even if upstream chunks are unaligned.
@@ -55,7 +55,7 @@ async def wrap_broadcast_dsp_stream(
     cfg = (
         explicit_config
         if explicit_config is not None
-        else resolve_player_broadcast_config(mass, player_id)
+        else resolve_player_stream_config(mass, player_id)
     )
     # Only short-circuit permanently when a static explicit_config is disabled (offline/test use)
     if explicit_config is not None and not cfg.enabled:
@@ -68,21 +68,21 @@ async def wrap_broadcast_dsp_stream(
     fmt_str = _pcm_format_string(pcm_format)
     frame_bytes = bytes_per_sample(fmt_str) * channels
 
-    engine: BroadcastDspEngine | None = None
+    engine: StreamDspEngine | None = None
     last_cfg = cfg
     remainder = bytearray()
     yielded_dry = False
 
-    def _start_engine(active_cfg: Any, *, ramp_from_dry: bool) -> BroadcastDspEngine:
+    def _start_engine(active_cfg: Any, *, ramp_from_dry: bool) -> StreamDspEngine:
         if ramp_from_dry:
             # Start bypass_mix at 0.0 then immediately target enabled=True for click-free 25 ms fade-in
             dry_cfg = replace(active_cfg, enabled=False)
-            eng = BroadcastDspEngine(sample_rate=sample_rate, config=dry_cfg)
+            eng = StreamDspEngine(sample_rate=sample_rate, config=dry_cfg)
             eng.update_config(active_cfg)
         else:
-            eng = BroadcastDspEngine(sample_rate=sample_rate, config=active_cfg)
+            eng = StreamDspEngine(sample_rate=sample_rate, config=active_cfg)
         LOGGER.info(
-            "Activated 7-band broadcast processor for %s (preset=%s, drive=%+.1f dB, %d Hz %s %dch)",
+            "Activated 7-band stream processor for %s (preset=%s, drive=%+.1f dB, %d Hz %s %dch)",
             player_id or "stream",
             active_cfg.preset,
             active_cfg.final_drive_db,
@@ -102,7 +102,7 @@ async def wrap_broadcast_dsp_stream(
 
             # Live parameter hot-reload (catches global toggle/sliders/preset AND per-player overrides)
             if explicit_config is None:
-                updated = resolve_player_broadcast_config(mass, player_id)
+                updated = resolve_player_stream_config(mass, player_id)
                 if updated != last_cfg:
                     prev_enabled = last_cfg.enabled
                     last_cfg = updated
@@ -112,14 +112,14 @@ async def wrap_broadcast_dsp_stream(
                         engine.update_config(updated)
                         if prev_enabled != updated.enabled:
                             LOGGER.info(
-                                "Broadcast processor %s live for %s (preset=%s)",
+                                "Stream processor %s live for %s (preset=%s)",
                                 "ENABLED" if updated.enabled else "BYPASSED",
                                 player_id or "stream",
                                 updated.preset,
                             )
                         else:
                             LOGGER.debug(
-                                "Live-updated broadcast processor for %s (preset=%s, drive=%+.1f dB)",
+                                "Live-updated stream processor for %s (preset=%s, drive=%+.1f dB)",
                                 player_id or "stream",
                                 updated.preset,
                                 updated.final_drive_db,

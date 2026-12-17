@@ -1,12 +1,12 @@
 [package]
-name = "cixel_broadcast_dsp"
-version = "0.1.0"
+name = "cixpack_stream_dsp"
+version = "1.0.0"
 edition = "2021"
-description = "Zero-dependency 7-band HD broadcast audio processor core (C ABI cdylib)"
+description = "Zero-dependency 7-band HD stream audio processor core (C ABI cdylib)"
 publish = false
 
 [lib]
-name = "cixel_broadcast_dsp"
+name = "cixpack_stream_dsp"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]

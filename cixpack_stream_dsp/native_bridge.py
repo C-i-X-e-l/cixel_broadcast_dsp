@@ -1,4 +1,4 @@
-"""ctypes FFI bridge to the zero-dependency Rust 7-band broadcast DSP cdylib."""
+"""ctypes FFI bridge to the zero-dependency Rust 7-band stream DSP cdylib."""
 
 from __future__ import annotations
 
@@ -10,10 +10,10 @@ from pathlib import Path
 
 import numpy as np
 
-from .config import NUM_BANDS, NUM_STEREO_ZONES, BroadcastDspConfig
+from .config import NUM_BANDS, NUM_CROSSOVERS, NUM_STEREO_ZONES, StreamDspConfig
 from .pcm import decode_pcm, encode_pcm
 
-ENV_NATIVE_LIB = "CIXEL_BROADCAST_DSP_LIB"
+ENV_NATIVE_LIB = "CIXPACK_STREAM_DSP_LIB"
 NUM_STEREO_BANDS = 5
 
 
@@ -74,6 +74,25 @@ class _CDspParams(ctypes.Structure):
         # Dynamic bass impact and bass punch
         ("bass_impact_pct", ctypes.c_float),
         ("bass_punch_pct", ctypes.c_float),
+        # Transient restorer toggle, De-Harsh toggle & speed, custom 7-band crossovers, output & section controls
+        ("transient_restore_enabled", ctypes.c_uint32),
+        ("deharsh_enabled", ctypes.c_uint32),
+        ("deharsh_speed_pct", ctypes.c_float),
+        ("crossover_freqs_hz", ctypes.c_float * NUM_CROSSOVERS),
+        ("output_gain_db", ctypes.c_float),
+        ("output_auto_gain_enabled", ctypes.c_uint32),
+        ("multiband_enabled", ctypes.c_uint32),
+        ("density_enabled", ctypes.c_uint32),
+        ("punch_enabled", ctypes.c_uint32),
+        ("low_end_enabled", ctypes.c_uint32),
+        ("clarity_enabled", ctypes.c_uint32),
+        ("final_limiter_enabled", ctypes.c_uint32),
+        ("agc_target_db", ctypes.c_float),
+        ("band_mute_mask", ctypes.c_uint32),
+        ("band_solo_mask", ctypes.c_uint32),
+        ("output_target_lock_enabled", ctypes.c_uint32),
+        ("output_lufs_target_db", ctypes.c_float),
+        ("stereo_preserve_pan_enabled", ctypes.c_uint32),
     ]
 
 
@@ -122,11 +141,11 @@ def _candidate_library_paths() -> list[Path]:
     pkg_dir = Path(__file__).resolve().parent
     repo_root = pkg_dir.parent
     if sys.platform.startswith("win"):
-        names = ["cixel_broadcast_dsp.dll"]
+        names = ["cixpack_stream_dsp.dll"]
     elif sys.platform == "darwin":
-        names = ["libcixel_broadcast_dsp.dylib", "cixel_broadcast_dsp.dylib"]
+        names = ["libcixpack_stream_dsp.dylib", "cixpack_stream_dsp.dylib"]
     else:
-        names = ["libcixel_broadcast_dsp.so", "cixel_broadcast_dsp.so"]
+        names = ["libcixpack_stream_dsp.so", "cixpack_stream_dsp.so"]
 
     candidates: list[Path] = []
     env_override = os.environ.get(ENV_NATIVE_LIB)
@@ -147,8 +166,8 @@ def find_native_library() -> Path:
             return path
     searched = ", ".join(str(p) for p in candidates)
     raise FileNotFoundError(
-        f"Native cixel_broadcast_dsp library not found (searched: {searched}). "
-        "Build with `cargo build --release` inside rust/ and copy into cixel_broadcast_dsp/native/."
+        f"Native cixpack_stream_dsp library not found (searched: {searched}). "
+        "Build with `cargo build --release` inside rust/ and copy into cixpack_stream_dsp/native/."
     )
 
 
@@ -193,6 +212,9 @@ def load_native_library() -> ctypes.CDLL:
     lib.dsp_reset.argtypes = [ctypes.c_void_p]
     lib.dsp_reset.restype = None
 
+    lib.dsp_reset_loudness_meters.argtypes = [ctypes.c_void_p]
+    lib.dsp_reset_loudness_meters.restype = None
+
     lib.dsp_latency_samples.argtypes = [ctypes.c_void_p]
     lib.dsp_latency_samples.restype = ctypes.c_uint32
 
@@ -213,7 +235,7 @@ def load_native_library() -> ctypes.CDLL:
     return lib
 
 
-def config_to_c_params(cfg: BroadcastDspConfig) -> _CDspParams:
+def config_to_c_params(cfg: StreamDspConfig) -> _CDspParams:
     def _arr(vals: list[float], n: int):
         return (ctypes.c_float * n)(*(float(v) for v in vals[:n]))
 
@@ -267,15 +289,33 @@ def config_to_c_params(cfg: BroadcastDspConfig) -> _CDspParams:
         final_treble_db=float(cfg.final_treble_db),
         bass_impact_pct=float(cfg.bass_impact_pct),
         bass_punch_pct=float(cfg.bass_punch_pct),
+        transient_restore_enabled=1 if cfg.transient_restore_enabled else 0,
+        deharsh_enabled=1 if cfg.deharsh_enabled else 0,
+        deharsh_speed_pct=float(cfg.deharsh_speed_pct),
+        crossover_freqs_hz=_arr(cfg.crossover_freqs_hz, NUM_CROSSOVERS),
+        output_gain_db=float(cfg.output_gain_db),
+        output_auto_gain_enabled=1 if cfg.output_auto_gain_enabled else 0,
+        multiband_enabled=1 if cfg.multiband_enabled else 0,
+        density_enabled=1 if cfg.density_enabled else 0,
+        punch_enabled=1 if cfg.punch_enabled else 0,
+        low_end_enabled=1 if cfg.low_end_enabled else 0,
+        clarity_enabled=1 if cfg.clarity_enabled else 0,
+        final_limiter_enabled=1 if cfg.final_limiter_enabled else 0,
+        agc_target_db=float(cfg.agc_target_db),
+        band_mute_mask=0,
+        band_solo_mask=0,
+        output_target_lock_enabled=1 if cfg.output_target_lock_enabled else 0,
+        output_lufs_target_db=float(cfg.output_lufs_target_db),
+        stereo_preserve_pan_enabled=1 if cfg.stereo_preserve_pan_enabled else 0,
     )
 
 
-class BroadcastDspEngine:
-    """Stateful real-time 7-band broadcast processor instance backed by the Rust cdylib."""
+class StreamDspEngine:
+    """Stateful real-time 7-band stream processor instance backed by the Rust cdylib."""
 
-    def __init__(self, sample_rate: int = 44100, config: BroadcastDspConfig | None = None) -> None:
+    def __init__(self, sample_rate: int = 44100, config: StreamDspConfig | None = None) -> None:
         self.sample_rate = int(sample_rate)
-        self.config = config if config is not None else BroadcastDspConfig()
+        self.config = config if config is not None else StreamDspConfig()
         self._lib = load_native_library()
         c_params = config_to_c_params(self.config)
         handle = self._lib.dsp_new(ctypes.c_uint32(self.sample_rate), ctypes.byref(c_params))
@@ -289,7 +329,7 @@ class BroadcastDspEngine:
             return 0
         return int(self._lib.dsp_latency_samples(ctypes.c_void_p(self._handle)))
 
-    def update_config(self, config: BroadcastDspConfig) -> None:
+    def update_config(self, config: StreamDspConfig) -> None:
         """Smoothly apply updated DSP parameters mid-stream with zero clicks or resets."""
         self.config = config
         if not self._handle:
@@ -301,10 +341,14 @@ class BroadcastDspEngine:
         if self._handle:
             self._lib.dsp_reset(ctypes.c_void_p(self._handle))
 
+    def reset_loudness_meters(self) -> None:
+        if self._handle:
+            self._lib.dsp_reset_loudness_meters(ctypes.c_void_p(self._handle))
+
     def process_array(self, samples: np.ndarray, *, in_place: bool = False) -> np.ndarray:
         """Process a float32 audio array of shape ``(frames, 2)`` (or ``(frames, 1)`` mono)."""
         if not self._handle:
-            raise RuntimeError("BroadcastDspEngine has been closed")
+            raise RuntimeError("StreamDspEngine has been closed")
         arr = np.asarray(samples, dtype=np.float32)
         if arr.ndim == 1:
             arr = arr[:, None]
@@ -358,7 +402,7 @@ class BroadcastDspEngine:
     def metrics(self) -> DspMetricsSnapshot:
         """Snapshot live DSP telemetry (RMS, true peak, AGC, 7-band GR, glue GR, stereo gains, limiter)."""
         if not self._handle:
-            raise RuntimeError("BroadcastDspEngine has been closed")
+            raise RuntimeError("StreamDspEngine has been closed")
         raw = _CDspMetrics()
         self._lib.dsp_get_metrics(ctypes.c_void_p(self._handle), ctypes.byref(raw))
         return DspMetricsSnapshot(
@@ -382,7 +426,7 @@ class BroadcastDspEngine:
             self._handle = None
             self._lib.dsp_free(ctypes.c_void_p(handle))
 
-    def __enter__(self) -> BroadcastDspEngine:
+    def __enter__(self) -> StreamDspEngine:
         return self
 
     def __exit__(self, *args: object) -> None:

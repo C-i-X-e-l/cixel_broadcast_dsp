@@ -1,4 +1,4 @@
-"""Offline audition & broadcast-metering CLI for cixel_broadcast_dsp."""
+"""Offline audition & stream-metering CLI for cixpack_stream_dsp."""
 
 from __future__ import annotations
 
@@ -17,11 +17,11 @@ import numpy as np
 # Allow running directly as `python tools/audition.py` without installing package
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from cixel_broadcast_dsp.config import DEFAULT_PRESET, PRESETS, BroadcastDspConfig
-from cixel_broadcast_dsp.metering import analyze_audio, format_comparison_report
-from cixel_broadcast_dsp.native_bridge import BroadcastDspEngine
-from cixel_broadcast_dsp.pcm import decode_pcm, encode_pcm
-from cixel_broadcast_dsp.presets import PRESET_TITLES, parse_preset_json
+from cixpack_stream_dsp.config import DEFAULT_PRESET, PRESETS, StreamDspConfig
+from cixpack_stream_dsp.metering import analyze_audio, format_comparison_report
+from cixpack_stream_dsp.native_bridge import StreamDspEngine
+from cixpack_stream_dsp.pcm import decode_pcm, encode_pcm
+from cixpack_stream_dsp.presets import PRESET_TITLES, parse_preset_json
 
 
 def _read_wav(path: Path) -> tuple[np.ndarray, int]:
@@ -111,7 +111,7 @@ def _write_wav(path: Path, samples: np.ndarray, sample_rate: int, bit_depth: int
 def _process_and_report(
     samples: np.ndarray,
     sr: int,
-    cfg: BroadcastDspConfig,
+    cfg: StreamDspConfig,
     label: str,
     out_path: Path | None,
     bit_depth: int,
@@ -119,7 +119,7 @@ def _process_and_report(
     ref_label: str = "Reference",
 ) -> None:
     t0 = time.perf_counter()
-    with BroadcastDspEngine(sample_rate=sr, config=cfg) as engine:
+    with StreamDspEngine(sample_rate=sr, config=cfg) as engine:
         # Process in realistic 1-second streaming chunks (mirrors MA flow stream)
         chunk_frames = sr
         out = np.empty((samples.shape[0], 2), dtype=np.float32)
@@ -158,7 +158,7 @@ def _process_and_report(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Audition and meter cixel_broadcast_dsp presets on real audio files."
+        description="Audition and meter cixpack_stream_dsp presets on real audio files."
     )
     parser.add_argument("input", type=Path, help="Input track (WAV natively; MP3/FLAC/M4A with ffmpeg)")
     parser.add_argument("-o", "--output", type=Path, default=None, help="Output WAV path (default: audition_<preset>.wav)")
@@ -182,13 +182,15 @@ def main() -> int:
     parser.add_argument("--final-treble", type=float, default=None, help="Override final_treble_db (-6..+6)")
     parser.add_argument("--hf-limit", type=float, default=None, help="Override hf_limit_db (0..12)")
     parser.add_argument("--clip-balance", type=float, default=None, help="Override clip_vs_limit_pct (0..100)")
-    parser.add_argument("--width", type=float, default=None, help="Override stereo_width_pct (-50..100)")
+    parser.add_argument("--width", type=float, default=None, help="Override stereo_width_pct (0..200; 100 = balanced)")
+    parser.add_argument("--no-natural-pan", action="store_true", help="Use Tightened Pan centering instead of Natural Pan")
     parser.add_argument("--no-width", action="store_true", help="Disable M/S stereo width stage")
     parser.add_argument("--no-bass-mono", action="store_true", help="Disable Mono Bass stage")
     parser.add_argument("--bass-mono-hz", type=float, default=None, help="Mono Bass max frequency (40..300 Hz)")
     parser.add_argument("--ceiling", type=float, default=None, help="Override output_ceiling_dbtp (-6..-0.1)")
     parser.add_argument("--no-agc", action="store_true", help="Disable wideband AGC stage")
-    parser.add_argument("--agc-max-range", type=float, default=None, help="Cap wideband AGC max range (0..18 dB)")
+    parser.add_argument("--agc-target", type=float, default=None, help="Override agc_target_db (-26..-8 dB, default -20)")
+    parser.add_argument("--agc-max-range", type=float, default=None, help="Cap wideband AGC max range (0..24 dB)")
     parser.add_argument("--bits", type=int, choices=[16, 24], default=24, help="Output WAV bit depth (default: 24)")
     parser.add_argument("--ffmpeg", type=str, default=None, help="Explicit path to ffmpeg executable")
     parser.add_argument("--no-write", action="store_true", help="Print metrics only without writing WAV output")
@@ -206,7 +208,7 @@ def main() -> int:
 
     if args.all_presets:
         for slug in sorted(PRESETS.keys()):
-            cfg = BroadcastDspConfig.from_preset(slug)
+            cfg = StreamDspConfig.from_preset(slug)
             out_path = None if args.no_write else Path(f"audition_{slug}.wav")
             _process_and_report(
                 samples,
@@ -224,7 +226,7 @@ def main() -> int:
     if args.config is not None:
         label, cfg = parse_preset_json(args.config.read_text(encoding="utf-8"), fallback_name=args.config.stem)
     else:
-        cfg = BroadcastDspConfig.from_preset(args.preset)
+        cfg = StreamDspConfig.from_preset(args.preset)
         label = PRESET_TITLES.get(args.preset, args.preset)
 
     if args.drive is not None:
@@ -261,6 +263,8 @@ def main() -> int:
         cfg.clip_vs_limit_pct = args.clip_balance
     if args.width is not None:
         cfg.stereo_width_pct = args.width
+    if args.no_natural_pan:
+        cfg.stereo_preserve_pan_enabled = False
     if args.no_width:
         cfg.stereo_width_enabled = False
     if args.no_bass_mono:
@@ -271,9 +275,11 @@ def main() -> int:
         cfg.output_ceiling_dbtp = args.ceiling
     if args.no_agc:
         cfg.agc_enabled = False
+    if args.agc_target is not None:
+        cfg.agc_target_db = args.agc_target
     if args.agc_max_range is not None:
         cfg.agc_max_range_db = args.agc_max_range
-    cfg = BroadcastDspConfig(**cfg.to_dict())
+    cfg = StreamDspConfig(**cfg.to_dict())
 
     out_path = None if args.no_write else (args.output or Path(f"audition_{cfg.preset}.wav"))
     _process_and_report(

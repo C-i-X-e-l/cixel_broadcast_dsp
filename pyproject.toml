@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "cixel-broadcast-dsp"
-version = "0.1.0"
-description = "7-band HD broadcast music processor DSP overlay for Music Assistant"
+name = "cixpack-stream-dsp"
+version = "1.0.0"
+description = "7-band HD stream music processor DSP overlay for Music Assistant"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -19,10 +19,10 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["cixel_broadcast_dsp*"]
+include = ["cixpack_stream_dsp*"]
 
 [tool.setuptools.package-data]
-cixel_broadcast_dsp = ["native/*.so", "native/*.dll", "native/*.dylib"]
+cixpack_stream_dsp = ["native/*.so", "native/*.dll", "native/*.dylib"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

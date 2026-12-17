@@ -1,4 +1,4 @@
-"""On-disk /data/broadcast_dsp_presets/ store and JSON import/export."""
+"""On-disk /data/stream_dsp_presets/ store and JSON import/export."""
 
 from __future__ import annotations
 
@@ -6,16 +6,19 @@ import json
 import logging
 import os
 import re
-from dataclasses import fields
+from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any
 
-from .config import DEFAULT_PRESET, PRESETS, BroadcastDspConfig
+from .config import DEFAULT_PRESET, PRESETS, StreamDspConfig
 
 LOGGER = logging.getLogger(__name__)
 
-DEFAULT_PRESETS_DIR = "/data/broadcast_dsp_presets"
-ENV_PRESETS_DIR = "CIXEL_BROADCAST_PRESETS_DIR"
+# Fast mtime-keyed cache so hot-reloading per audio chunk in ma_adapter avoids disk/JSON churn
+_PRESET_FILE_CACHE: dict[Path, tuple[int, int, StreamDspConfig]] = {}
+
+DEFAULT_PRESETS_DIR = "/data/stream_dsp_presets"
+ENV_PRESETS_DIR = "CIXPACK_STREAM_PRESETS_DIR"
 PRESET_CURRENT = "current"
 CURRENT_PRESET_TITLE = "Current"
 
@@ -23,7 +26,7 @@ PRESET_TITLES: dict[str, str] = {
     "modern_radio": "Modern Radio (Dense)",
     "studio_punch": "Studio Punch (Focused)",
     "classic_fm": "Classic FM (Balanced)",
-    "punchy_chr": "Punchy CHR / High Energy",
+    "punchy_chr": "Punchy High Energy",
     "warm_lounge": "Warm Lounge / Smooth",
     "transparent": "Transparent Leveler",
     "late_night": "Late Night (Low Volume)",
@@ -67,7 +70,6 @@ def ensure_default_presets(presets_dir: str | Path | None = None) -> Path | None
             except OSError:
                 pass
         elif any(target.glob("*.json")):
-            # Existing directory created before marker tracking: mark currently present JSON stems as seeded
             already_seeded = {p.stem.strip().lower() for p in target.glob("*.json")}
 
         added: list[str] = []
@@ -76,7 +78,7 @@ def ensure_default_presets(presets_dir: str | Path | None = None) -> Path | None
                 continue
             path = target / f"{slug}.json"
             if not path.exists():
-                cfg = BroadcastDspConfig.from_preset(slug)
+                cfg = StreamDspConfig.from_preset(slug)
                 payload = {
                     "name": PRESET_TITLES.get(slug, slug.replace("_", " ").title()),
                     **cfg.to_dict(),
@@ -89,17 +91,22 @@ def ensure_default_presets(presets_dir: str | Path | None = None) -> Path | None
         if added or not marker_path.exists():
             marker_path.write_text("\n".join(sorted(already_seeded)) + "\n", encoding="utf-8")
             if added:
-                LOGGER.info("Populated %d built-in broadcast DSP preset(s) in %s: %s", len(added), target, ", ".join(added))
+                LOGGER.info(
+                    "Populated %d built-in stream DSP preset(s) in %s: %s",
+                    len(added),
+                    target,
+                    ", ".join(added),
+                )
         return target
     except OSError as err:
-        LOGGER.debug("Could not populate broadcast presets dir %s: %s", target, err)
+        LOGGER.debug("Could not populate stream presets dir %s: %s", target, err)
         return None
 
 
 def parse_preset_json(
     text: str, fallback_name: str = "Imported Preset"
-) -> tuple[str, BroadcastDspConfig]:
-    """Parse a JSON preset string into ``(display_name, BroadcastDspConfig)``."""
+) -> tuple[str, StreamDspConfig]:
+    """Parse a JSON preset string into ``(display_name, StreamDspConfig)``."""
     cleaned = text.strip()
     if not cleaned:
         raise ValueError("Preset data is empty")
@@ -109,18 +116,18 @@ def parse_preset_json(
 
     display_name = str(raw.get("name") or raw.get("preset") or fallback_name).strip()
     slug = slugify_preset_name(display_name)
-    valid_fields = {f.name for f in fields(BroadcastDspConfig)} | {"bass_boost_db", "agc_gate_db"}
+    valid_fields = {f.name for f in fields(StreamDspConfig)} | {"phase_rotator_enabled"}
     overrides: dict[str, Any] = {k: v for k, v in raw.items() if k in valid_fields}
     base_preset = str(raw.get("preset", DEFAULT_PRESET)).strip().lower()
     if base_preset not in PRESETS:
         base_preset = DEFAULT_PRESET
-    cfg = BroadcastDspConfig.from_preset(base_preset, overrides)
+    cfg = StreamDspConfig.from_preset(base_preset, overrides)
     cfg.preset = slug
     return display_name, cfg
 
 
-def export_preset_json(cfg: BroadcastDspConfig, display_name: str | None = None) -> str:
-    """Serialize a BroadcastDspConfig into a compact, shareable JSON string."""
+def export_preset_json(cfg: StreamDspConfig, display_name: str | None = None) -> str:
+    """Serialize a StreamDspConfig into a compact, shareable JSON string."""
     payload: dict[str, Any] = {
         "name": display_name or PRESET_TITLES.get(cfg.preset, cfg.preset.replace("_", " ").title()),
         **cfg.to_dict(),
@@ -129,7 +136,7 @@ def export_preset_json(cfg: BroadcastDspConfig, display_name: str | None = None)
 
 
 def save_preset_file(
-    cfg: BroadcastDspConfig,
+    cfg: StreamDspConfig,
     display_name: str,
     presets_dir: str | Path | None = None,
 ) -> tuple[str, Path]:
@@ -137,37 +144,45 @@ def save_preset_file(
     target = get_presets_dir(presets_dir)
     target.mkdir(parents=True, exist_ok=True)
     slug = slugify_preset_name(display_name)
-    cfg_copy = BroadcastDspConfig.from_preset(DEFAULT_PRESET, {**cfg.to_dict(), "preset": slug})
+    cfg_copy = StreamDspConfig.from_preset(DEFAULT_PRESET, {**cfg.to_dict(), "preset": slug})
     cfg_copy.preset = slug
-    payload = {"name": display_name.strip() or slug, **cfg_copy.to_dict()}
+    payload = {
+        "name": display_name.strip() or slug,
+        **cfg_copy.to_dict(),
+    }
     out_path = target / f"{slug}.json"
     out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    _PRESET_FILE_CACHE.pop(out_path, None)
     return slug, out_path
 
 
 def save_current_preset(
-    cfg: BroadcastDspConfig,
+    cfg: StreamDspConfig,
     presets_dir: str | Path | None = None,
 ) -> Path | None:
     """Pseudo-save live tweaked slider settings into ``<presets_dir>/current.json``."""
     target = get_presets_dir(presets_dir)
     try:
         target.mkdir(parents=True, exist_ok=True)
-        cfg_copy = BroadcastDspConfig.from_preset(
+        cfg_copy = StreamDspConfig.from_preset(
             DEFAULT_PRESET, {**cfg.to_dict(), "preset": PRESET_CURRENT}
         )
         cfg_copy.preset = PRESET_CURRENT
-        payload = {"name": CURRENT_PRESET_TITLE, **cfg_copy.to_dict()}
+        payload = {
+            "name": CURRENT_PRESET_TITLE,
+            **cfg_copy.to_dict(),
+        }
         out_path = target / f"{PRESET_CURRENT}.json"
         out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        _PRESET_FILE_CACHE.pop(out_path, None)
         return out_path
     except OSError as err:
-        LOGGER.debug("Could not write current broadcast preset to %s: %s", target, err)
+        LOGGER.debug("Could not write current stream preset to %s: %s", target, err)
         return None
 
 
 def delete_preset_file(slug: str, presets_dir: str | Path | None = None) -> Path:
-    """Delete a preset file by slug (protects ``modern_radio`` default and ``current``)."""
+    """Delete a preset file by slug (protects the default preset and ``current``)."""
     key = slug.strip().lower()
     if key in ("", "custom", PRESET_CURRENT):
         raise ValueError(
@@ -182,6 +197,7 @@ def delete_preset_file(slug: str, presets_dir: str | Path | None = None) -> Path
     json_path = target / f"{key}.json"
     if json_path.is_file():
         json_path.unlink()
+        _PRESET_FILE_CACHE.pop(json_path, None)
         return json_path
     raise FileNotFoundError(f"Preset '{key}' does not exist in {target}")
 
@@ -224,24 +240,47 @@ def list_presets(presets_dir: str | Path | None = None) -> list[tuple[str, str]]
     return sorted(disk_found.items(), key=lambda item: (item[1].lower(), item[0]))
 
 
+def _clone_config(cfg: StreamDspConfig) -> StreamDspConfig:
+    return replace(
+        cfg,
+        stereo_band_trim_pct=list(cfg.stereo_band_trim_pct),
+        crossover_freqs_hz=list(cfg.crossover_freqs_hz),
+        band_trim_db=list(cfg.band_trim_db),
+        band_attack_scale=list(cfg.band_attack_scale),
+        band_release_scale=list(cfg.band_release_scale),
+        band_thresh_offset_db=list(cfg.band_thresh_offset_db),
+        band_lim_offset_db=list(cfg.band_lim_offset_db),
+    )
+
+
 def load_preset_by_slug(
     slug: str, presets_dir: str | Path | None = None
-) -> BroadcastDspConfig | None:
+) -> StreamDspConfig | None:
     """Load a preset from disk first (preserving user edits), falling back to built-ins."""
-    ensure_default_presets(presets_dir)
     key = slug.strip().lower()
     target = get_presets_dir(presets_dir)
+    json_path = target / f"{key}.json"
 
-    if target.is_dir():
-        json_path = target / f"{key}.json"
-        if json_path.is_file():
-            try:
-                _, cfg = parse_preset_json(json_path.read_text(encoding="utf-8"), fallback_name=key)
-                cfg.preset = key
-                return cfg
-            except Exception as err:
-                LOGGER.warning("Failed to load broadcast preset %s: %s", json_path, err)
+    # Fast path: if the preset file already exists and matches cached (mtime_ns, size), avoid re-reading disk
+    try:
+        st = json_path.stat()
+        cached = _PRESET_FILE_CACHE.get(json_path)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return _clone_config(cached[2])
+    except OSError:
+        _PRESET_FILE_CACHE.pop(json_path, None)
+        ensure_default_presets(presets_dir)
+
+    if target.is_dir() and json_path.is_file():
+        try:
+            st = json_path.stat()
+            _, cfg = parse_preset_json(json_path.read_text(encoding="utf-8"), fallback_name=key)
+            cfg.preset = key
+            _PRESET_FILE_CACHE[json_path] = (st.st_mtime_ns, st.st_size, _clone_config(cfg))
+            return cfg
+        except Exception as err:
+            LOGGER.warning("Failed to load stream preset %s: %s", json_path, err)
 
     if key in PRESETS:
-        return BroadcastDspConfig.from_preset(key)
+        return StreamDspConfig.from_preset(key)
     return None

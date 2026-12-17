@@ -1,8 +1,8 @@
-"""Idempotent build-time patcher that adds the 7-band Broadcast Processor to Music Assistant 2.10.16.
+"""Idempotent build-time patcher that adds the 7-band Stream Processor to Music Assistant 2.10.16.
 
 Hooks cleanly into:
 1. controllers/streams/controller.py — native UI settings + preset actions under
-   Settings -> System -> Stream Server -> Broadcast Processor, plus post-crossfade
+   Settings -> System -> Stream Server -> Stream Processor, plus post-crossfade
    stream-level processing on queue flow, single-item, and direct-PCM streams.
 2. controllers/streams/audio.py — guarantees f32le internal headroom when active and
    honors the 'Keep volume normalization before processor' option (default: ON).
@@ -17,14 +17,14 @@ import pathlib
 import sys
 import sysconfig
 
-# Allow importing sibling cixel_broadcast_dsp package when run directly during Docker build
+# Allow importing sibling cixpack_stream_dsp package when run directly during Docker build
 _REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-if str(_REPO_ROOT) not in sys.path and (_REPO_ROOT / "cixel_broadcast_dsp").is_dir():
+if str(_REPO_ROOT) not in sys.path and (_REPO_ROOT / "cixpack_stream_dsp").is_dir():
     sys.path.insert(0, str(_REPO_ROOT))
 
-from cixel_broadcast_dsp.ma_config import TRANSLATION_ENTRIES
+from cixpack_stream_dsp.ma_config import TRANSLATION_ENTRIES
 
-MARKER = "# cixel_broadcast_dsp hook"
+MARKER = "# cixpack_stream_dsp hook"
 
 
 # ---------------------------------------------------------------------------
@@ -47,32 +47,25 @@ SC_CONFIG_REPLACEMENT = f"""            ConfigEntry(
                 category="audio_analysis",
             ),
             *__import__(
-                "cixel_broadcast_dsp.ma_config", fromlist=["build_broadcast_dsp_entries"]
-            ).build_broadcast_dsp_entries(self.mass),  {MARKER}
+                "cixpack_stream_dsp.ma_config", fromlist=["build_stream_dsp_entries"]
+            ).build_stream_dsp_entries(self.mass),  {MARKER}
         )
 
     async def handle_config_action(self, action: str):  {MARKER}
-        \"\"\"Handle Broadcast Processor preset Load / Save / Delete / Export / Import actions.\"\"\"
-        if action.startswith("broadcast_dsp_"):
-            from cixel_broadcast_dsp.ma_config import handle_broadcast_dsp_action
+        \"\"\"Handle Stream Processor preset Load / Save / Delete / Export / Import actions.\"\"\"
+        if action.startswith("stream_dsp_"):
+            from cixpack_stream_dsp.ma_config import handle_stream_dsp_action
 
-            return await handle_broadcast_dsp_action(self.mass, action)
+            return await handle_stream_dsp_action(self.mass, action)
         return await super().handle_config_action(action)
 
     async def update_config(self, config: CoreConfig, changed_keys: set[str]) -> None:  {MARKER}
-        \"\"\"Synchronize Broadcast Processor presets and live-morph active streams.\"\"\"
+        \"\"\"Synchronize Stream Processor presets and live-morph active streams.\"\"\"
         await super().update_config(config, changed_keys)
-        if any(key.startswith("values/broadcast_dsp_") for key in changed_keys):
-            from cixel_broadcast_dsp.ma_config import on_broadcast_dsp_config_updated
+        if any(key.startswith("values/stream_dsp_") for key in changed_keys):
+            from cixpack_stream_dsp.ma_config import on_stream_dsp_config_updated
 
-            on_broadcast_dsp_config_updated(self.mass, changed_keys)"""
-
-SC_ITEM_HTTP_ANCHOR = """            if (
-                queue_item.media_type == MediaType.RADIO
-                and overlay_active(queue)
-            ):
-                # radio plays as a single long-lived stream, so mix the overlay in here
-                audio_input = self.audio.get_overlay_mixed_stream(queue, audio_input, pcm_format)"""
+            on_stream_dsp_config_updated(self.mass, changed_keys)"""
 
 SC_ITEM_HTTP_ANCHOR_ALT = """                # so mix the audio overlay in here
                 audio_input = self.audio.get_overlay_mixed_stream(queue, audio_input, pcm_format)"""
@@ -80,9 +73,9 @@ SC_ITEM_HTTP_ANCHOR_ALT = """                # so mix the audio overlay in here
 SC_ITEM_HTTP_REPLACEMENT_ALT = f"""                # so mix the audio overlay in here
                 audio_input = self.audio.get_overlay_mixed_stream(queue, audio_input, pcm_format)
             if queue_item.media_type != MediaType.AUDIO_SOURCE:  {MARKER}
-                from cixel_broadcast_dsp.ma_adapter import wrap_broadcast_dsp_stream
+                from cixpack_stream_dsp.ma_adapter import wrap_stream_dsp_stream
 
-                audio_input = wrap_broadcast_dsp_stream(
+                audio_input = wrap_stream_dsp_stream(
                     self.mass, player.player_id, audio_input, pcm_format
                 )"""
 
@@ -91,9 +84,9 @@ SC_FLOW_HTTP_ANCHOR = """        if overlay_active(queue):
 
 SC_FLOW_HTTP_REPLACEMENT = f"""        if overlay_active(queue):
             flow_stream = self.audio.get_overlay_mixed_stream(queue, flow_stream, flow_pcm_format)
-        from cixel_broadcast_dsp.ma_adapter import wrap_broadcast_dsp_stream  {MARKER}
+        from cixpack_stream_dsp.ma_adapter import wrap_stream_dsp_stream  {MARKER}
 
-        flow_stream = wrap_broadcast_dsp_stream(
+        flow_stream = wrap_stream_dsp_stream(
             self.mass, player.player_id, flow_stream, flow_pcm_format
         )"""
 
@@ -107,9 +100,9 @@ SC_DIRECT_FLOW_REPLACEMENT = f"""                if overlay_active(queue):
                     flow_stream = self.audio.get_overlay_mixed_stream(
                         queue, flow_stream, pcm_format
                     )
-                from cixel_broadcast_dsp.ma_adapter import wrap_broadcast_dsp_stream  {MARKER}
+                from cixpack_stream_dsp.ma_adapter import wrap_stream_dsp_stream  {MARKER}
 
-                flow_stream = wrap_broadcast_dsp_stream(
+                flow_stream = wrap_stream_dsp_stream(
                     self.mass,
                     protocol_player.player_id if protocol_player else (player_id or media.source_id),
                     flow_stream,
@@ -136,9 +129,9 @@ SC_DIRECT_ITEM_REPLACEMENT = f"""            if (
                 queue_item.media_item is None
                 or queue_item.media_item.media_type != MediaType.AUDIO_SOURCE
             ):  {MARKER}
-                from cixel_broadcast_dsp.ma_adapter import wrap_broadcast_dsp_stream
+                from cixpack_stream_dsp.ma_adapter import wrap_stream_dsp_stream
 
-                inner_stream = wrap_broadcast_dsp_stream(
+                inner_stream = wrap_stream_dsp_stream(
                     self.mass,
                     player_id or media.source_id,
                     inner_stream,
@@ -172,8 +165,8 @@ AUDIO_BITDEPTH_ANCHOR = """            or any(self._resolve_player_dsp_config(pl
 
 AUDIO_BITDEPTH_REPLACEMENT = f"""            or any(self._resolve_player_dsp_config(player).enabled for player in players)
             or __import__(
-                "cixel_broadcast_dsp.ma_config", fromlist=["is_broadcast_dsp_active_for_players"]
-            ).is_broadcast_dsp_active_for_players(self.mass, players)  {MARKER}
+                "cixpack_stream_dsp.ma_config", fromlist=["is_stream_dsp_active_for_players"]
+            ).is_stream_dsp_active_for_players(self.mass, players)  {MARKER}
         )"""
 
 AUDIO_NORM1_ANCHOR = """                volume_normalization_enabled = (
@@ -190,7 +183,7 @@ AUDIO_NORM1_REPLACEMENT = f"""                volume_normalization_enabled = (
                     != CONF_VALUE_DISABLED
                 )
                 if volume_normalization_enabled:  {MARKER}
-                    from cixel_broadcast_dsp.ma_config import should_bypass_volume_normalization
+                    from cixpack_stream_dsp.ma_config import should_bypass_volume_normalization
 
                     if should_bypass_volume_normalization(self.mass, streamdetails.queue_id):
                         volume_normalization_enabled = False"""
@@ -209,7 +202,7 @@ AUDIO_NORM2_REPLACEMENT = f"""        volume_normalization_enabled = (
             != CONF_VALUE_DISABLED
         )
         if volume_normalization_enabled:  {MARKER}
-            from cixel_broadcast_dsp.ma_config import should_bypass_volume_normalization
+            from cixpack_stream_dsp.ma_config import should_bypass_volume_normalization
 
             if should_bypass_volume_normalization(mass, streamdetails.queue_id):
                 volume_normalization_enabled = False"""
@@ -232,19 +225,19 @@ def patch_streams_audio_source(source: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 3. controllers/config/players.py — per-player Audio Broadcast Processor dropdown
+# 3. controllers/config/players.py — per-player Audio Stream Processor dropdown
 # ---------------------------------------------------------------------------
 PLAYERS_CFG_ANCHOR = """            default_entries = [
                 # output channel is always configurable per player(protocol)
                 CONF_ENTRY_OUTPUT_CHANNELS
             ]"""
 
-PLAYERS_CFG_REPLACEMENT = f"""            from cixel_broadcast_dsp.ma_config import build_player_broadcast_entry  {MARKER}
+PLAYERS_CFG_REPLACEMENT = f"""            from cixpack_stream_dsp.ma_config import build_player_stream_entry  {MARKER}
 
             default_entries = [
                 # output channel is always configurable per player(protocol)
                 CONF_ENTRY_OUTPUT_CHANNELS,
-                build_player_broadcast_entry(),
+                build_player_stream_entry(),
             ]"""
 
 
@@ -288,7 +281,7 @@ def _apply_file_patch(path: pathlib.Path, patch_fn) -> bool:
 
 
 def patch_site_packages(site_packages: pathlib.Path) -> list[pathlib.Path]:
-    """Apply all cixel_broadcast_dsp patches inside a Python site-packages directory."""
+    """Apply all cixpack_stream_dsp patches inside a Python site-packages directory."""
     targets: list[tuple[pathlib.Path, object]] = [
         (
             site_packages / "music_assistant" / "controllers" / "streams" / "controller.py",
@@ -318,23 +311,23 @@ def verify_overlay(site_packages: pathlib.Path) -> None:
     """Verify patched Music Assistant imports, native Rust DSP library, ConfigEntries, and translations."""
     import numpy as np
 
-    from cixel_broadcast_dsp import BroadcastDspConfig, BroadcastDspEngine
-    from cixel_broadcast_dsp.ma_adapter import wrap_broadcast_dsp_stream
-    from cixel_broadcast_dsp.ma_config import (
-        CONF_PLAYER_BCAST_MODE,
-        build_broadcast_dsp_entries,
-        build_player_broadcast_entry,
+    from cixpack_stream_dsp import StreamDspConfig, StreamDspEngine
+    from cixpack_stream_dsp.ma_adapter import wrap_stream_dsp_stream
+    from cixpack_stream_dsp.ma_config import (
+        CONF_PLAYER_STREAM_MODE,
+        build_player_stream_entry,
+        build_stream_dsp_entries,
     )
     from music_assistant.controllers.config import players as _cfg_players  # type: ignore[import-not-found]
     from music_assistant.controllers.streams import audio as _streams_audio  # type: ignore[import-not-found]
     from music_assistant.controllers.streams import controller as _streams_ctrl  # type: ignore[import-not-found]
 
-    assert callable(wrap_broadcast_dsp_stream)
+    assert callable(wrap_stream_dsp_stream)
     assert _cfg_players is not None and _streams_audio is not None and _streams_ctrl is not None
     assert hasattr(_streams_ctrl.StreamsController, "handle_config_action")
 
     # Verify native Rust cdylib loads, matches C-ABI struct sizes, and processes stereo f32le cleanly
-    with BroadcastDspEngine(48000, BroadcastDspConfig.from_preset("studio_punch")) as eng:
+    with StreamDspEngine(48000, StreamDspConfig.from_preset("studio_punch")) as eng:
         test_in = np.zeros((4800, 2), dtype=np.float32)
         test_in[:, 0] = 0.2
         test_in[:, 1] = -0.2
@@ -342,36 +335,30 @@ def verify_overlay(site_packages: pathlib.Path) -> None:
         assert test_out.shape == (4800, 2)
         assert np.all(np.isfinite(test_out))
 
-    entries = build_broadcast_dsp_entries()
-    assert len(entries) >= 50
+    entries = build_stream_dsp_entries()
+    assert len(entries) >= 70
     for entry in entries:
         entry.to_dict()
-    player_entry = build_player_broadcast_entry()
-    assert player_entry.key == CONF_PLAYER_BCAST_MODE
-    player_entry.to_dict()
+    player_entry = build_player_stream_entry()
+    assert player_entry.key == CONF_PLAYER_STREAM_MODE
 
-    en_path = site_packages / "music_assistant" / "translations" / "en.json"
-    en = json.loads(en_path.read_text(encoding="utf-8"))
-    assert "common.config_categories.broadcast_dsp" in en
-    assert f"common.config_entries.{CONF_PLAYER_BCAST_MODE}.label" in en
-    for entry in entries:
-        assert f"core.streams.config_entries.{entry.key}.label" in en, f"Missing label: {entry.key}"
-        assert f"core.streams.config_entries.{entry.key}.description" in en, f"Missing description: {entry.key}"
+    tr = json.loads((site_packages / "music_assistant" / "translations" / "en.json").read_text(encoding="utf-8"))
+    for key in TRANSLATION_ENTRIES:
+        assert key in tr, f"Missing translation key: {key}"
 
     print(
-        f"Verified cixel_broadcast_dsp overlay ({len(entries)} global UI ConfigEntries, "
-        f"per-player override '{CONF_PLAYER_BCAST_MODE}', native Rust 7-band engine OK)"
+        f"Verified cixpack_stream_dsp overlay OK "
+        f"({len(entries)} core entries, {len(TRANSLATION_ENTRIES)} translations, native Rust DSP verified)"
     )
 
 
-def main() -> int:
-    args = sys.argv[1:]
-    verify_only = "--verify" in args
-    positional = [a for a in args if not a.startswith("--")]
-    site_packages = (
-        pathlib.Path(positional[0]) if positional else pathlib.Path(sysconfig.get_path("purelib"))
-    )
-    if verify_only:
+def main(argv: list[str]) -> int:
+    verify = False
+    args = [a for a in argv[1:] if a != "--verify"]
+    if len(args) != len(argv) - 1:
+        verify = True
+    site_packages = pathlib.Path(args[0]) if args else pathlib.Path(sysconfig.get_path("purelib"))
+    if verify:
         verify_overlay(site_packages)
     else:
         patch_site_packages(site_packages)
@@ -379,4 +366,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv))

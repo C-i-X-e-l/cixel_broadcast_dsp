@@ -11,53 +11,71 @@ from typing import Any
 import numpy as np
 import pytest
 
-from cixel_broadcast_dsp.config import DEFAULT_PRESET, BroadcastDspConfig
-from cixel_broadcast_dsp.ma_adapter import wrap_broadcast_dsp_stream
-from cixel_broadcast_dsp.ma_config import (
+from cixpack_stream_dsp.config import DEFAULT_PRESET, StreamDspConfig
+from cixpack_stream_dsp.ma_adapter import wrap_stream_dsp_stream
+from cixpack_stream_dsp.ma_config import (
     ACTION_DELETE_PRESET,
     ACTION_EXPORT_PRESET,
     ACTION_IMPORT_PRESET,
     ACTION_LOAD_PRESET,
     ACTION_SAVE_PRESET,
-    CONF_BCAST_AGC_BASS_COUPLING,
-    CONF_BCAST_AGC_ENABLED,
-    CONF_BCAST_AGC_MAX_RANGE,
-    CONF_BCAST_BASS_BOOST,
-    CONF_BCAST_BASS_IMPACT,
-    CONF_BCAST_BASS_MONO,
-    CONF_BCAST_BASS_MONO_FREQ,
-    CONF_BCAST_BASS_PUNCH,
-    CONF_BCAST_ENABLED,
-    CONF_BCAST_FINAL_DRIVE,
-    CONF_BCAST_FINAL_TREBLE,
-    CONF_BCAST_KEEP_NORM,
-    CONF_BCAST_NG_THRESH,
-    CONF_BCAST_PRESET,
-    CONF_BCAST_PRESET_DATA,
-    CONF_BCAST_PRESET_NAME,
-    CONF_BCAST_STEREO_MAX_ATTEN,
-    CONF_BCAST_STEREO_MAX_BOOST,
-    CONF_BCAST_STEREO_WIDTH,
-    CONF_BCAST_STEREO_WIDTH_ENABLED,
-    CONF_BCAST_STEREO_ZONE_KEYS,
-    CONF_BCAST_TRANSIENT_RESTORE,
-    CONF_BCAST_WB1_DENSITY,
-    CONF_PLAYER_BCAST_MODE,
+    CONF_STREAM_AGC_BASS_COUPLING,
+    CONF_STREAM_AGC_ENABLED,
+    CONF_STREAM_AGC_MAX_RANGE,
+    CONF_STREAM_AGC_TARGET,
+    CONF_STREAM_DEEP_BASS,
+    CONF_STREAM_BASS_IMPACT,
+    CONF_STREAM_BASS_MONO,
+    CONF_STREAM_BASS_MONO_FREQ,
+    CONF_STREAM_BASS_PUNCH,
+    CONF_STREAM_CLARITY_ENABLED,
+    CONF_STREAM_CROSSOVER_KEYS,
+    CONF_STREAM_DEHARSH_ENABLED,
+    CONF_STREAM_DEHARSH_SPEED,
+    CONF_STREAM_DENSITY_ENABLED,
+    CONF_STREAM_ENABLED,
+    CONF_STREAM_FINAL_DRIVE,
+    CONF_STREAM_FINAL_LIMITER_ENABLED,
+    CONF_STREAM_FINAL_TREBLE,
+    CONF_STREAM_KEEP_NORM,
+    CONF_STREAM_LOW_END_ENABLED,
+    CONF_STREAM_MULTIBAND_ENABLED,
+    CONF_STREAM_NG_THRESH,
+    CONF_STREAM_OUTPUT_AUTO_GAIN,
+    CONF_STREAM_OUTPUT_GAIN,
+    CONF_STREAM_OUTPUT_LUFS_TARGET,
+    CONF_STREAM_OUTPUT_TARGET_LOCK,
+    CONF_STREAM_PRESET,
+    CONF_STREAM_PRESET_DATA,
+    CONF_STREAM_PRESET_NAME,
+    CONF_STREAM_PUNCH_ENABLED,
+    CONF_STREAM_STEREO_MAX_ATTEN,
+    CONF_STREAM_STEREO_MAX_BOOST,
+    CONF_STREAM_STEREO_PRESERVE_PAN,
+    CONF_STREAM_STEREO_WIDTH,
+    CONF_STREAM_STEREO_WIDTH_ENABLED,
+    CONF_STREAM_STEREO_ZONE_KEYS,
+    CONF_STREAM_TRANSIENT_RESTORE,
+    CONF_STREAM_TRANSIENT_RESTORE_ENABLED,
+    CONF_STREAM_WB1_DENSITY,
+    CONF_PLAYER_STREAM_MODE,
     CONF_STREAMS,
     DIV_AGC,
+    DIV_CROSSOVERS,
     DIV_STEREO,
     PLAYER_MODE_GLOBAL,
     PLAYER_MODE_OFF,
     TRANSLATION_ENTRIES,
-    build_broadcast_dsp_entries,
-    handle_broadcast_dsp_action,
-    is_broadcast_dsp_active_for_players,
-    on_broadcast_dsp_config_updated,
-    resolve_player_broadcast_config,
+    build_stream_dsp_entries,
+    global_config_from_mass,
+    handle_stream_dsp_action,
+    is_stream_dsp_active_for_players,
+    on_stream_dsp_config_updated,
+    resolve_player_stream_config,
     should_bypass_volume_normalization,
 )
-from cixel_broadcast_dsp.pcm import decode_pcm, encode_pcm
-from cixel_broadcast_dsp.presets import ENV_PRESETS_DIR, PRESET_CURRENT
+from cixpack_stream_dsp.pcm import decode_pcm, encode_pcm
+from cixpack_stream_dsp.presets import ENV_PRESETS_DIR, PRESET_CURRENT
 from docker.patch_ma import (
     patch_config_players_source,
     patch_streams_audio_source,
@@ -115,9 +133,9 @@ async def test_stream_wrapper_processes_unaligned_chunks_and_live_hot_reloads(
 ) -> None:
     monkeypatch.setenv(ENV_PRESETS_DIR, str(tmp_path / "presets"))
     mass = _make_mass()
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_ENABLED, True)
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_PRESET, "transparent")
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_FINAL_DRIVE, -3.0)
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_ENABLED, True)
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_PRESET, "transparent")
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_FINAL_DRIVE, -3.0)
 
     sr = 44100
     t = np.arange(sr, dtype=np.float64) / sr
@@ -132,11 +150,11 @@ async def test_stream_wrapper_processes_unaligned_chunks_and_live_hot_reloads(
         for idx, c in enumerate(chunks):
             if idx == 2:
                 # Live slider bump mid-stream!
-                mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_FINAL_DRIVE, 3.0)
+                mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_FINAL_DRIVE, 3.0)
             yield c
 
     out_bytes = bytearray()
-    async for chunk in wrap_broadcast_dsp_stream(mass, "player_1", source(), _FakeAudioFormat()):
+    async for chunk in wrap_stream_dsp_stream(mass, "player_1", source(), _FakeAudioFormat()):
         out_bytes.extend(chunk)
 
     assert len(out_bytes) == len(raw)
@@ -148,7 +166,7 @@ async def test_stream_wrapper_processes_unaligned_chunks_and_live_hot_reloads(
 @pytest.mark.asyncio
 async def test_stream_wrapper_bypasses_cleanly_when_disabled() -> None:
     mass = _make_mass()
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_ENABLED, False)
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_ENABLED, False)
 
     payload = b"\x01\x02\x03\x04" * 64
 
@@ -156,7 +174,7 @@ async def test_stream_wrapper_bypasses_cleanly_when_disabled() -> None:
         yield payload
 
     collected = bytearray()
-    async for chunk in wrap_broadcast_dsp_stream(mass, "player_1", source(), _FakeAudioFormat()):
+    async for chunk in wrap_stream_dsp_stream(mass, "player_1", source(), _FakeAudioFormat()):
         collected.extend(chunk)
     assert bytes(collected) == payload
 
@@ -167,9 +185,9 @@ async def test_stream_wrapper_activates_live_when_toggled_off_to_on_mid_stream(
 ) -> None:
     monkeypatch.setenv(ENV_PRESETS_DIR, str(tmp_path / "presets"))
     mass = _make_mass()
-    # Playback starts with Broadcast Processor OFF
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_ENABLED, False)
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_PRESET, "modern_radio")
+    # Playback starts with Stream Processor OFF
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_ENABLED, False)
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_PRESET, "modern_radio")
 
     sr = 44100
     t = np.arange(sr * 2, dtype=np.float64) / sr
@@ -180,18 +198,18 @@ async def test_stream_wrapper_activates_live_when_toggled_off_to_on_mid_stream(
 
     async def source():
         yield c1
-        # User flips Enable broadcast processor ON mid-song (immediate_apply)!
-        mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_ENABLED, True)
+        # User flips Enable stream processor ON mid-song (immediate_apply)!
+        mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_ENABLED, True)
         yield c2
 
     out_chunks: list[bytes] = []
-    async for chunk in wrap_broadcast_dsp_stream(mass, "player_1", source(), _FakeAudioFormat()):
+    async for chunk in wrap_stream_dsp_stream(mass, "player_1", source(), _FakeAudioFormat()):
         out_chunks.append(chunk)
 
     assert len(out_chunks) == 2
     # First chunk passed through untouched (bit-identical dry)
     assert out_chunks[0] == c1
-    # Second chunk was actively processed by the Rust broadcast engine!
+    # Second chunk was actively processed by the Rust stream engine!
     assert out_chunks[1] != c2
     a1 = decode_pcm(out_chunks[0], "f32le", channels=2)
     a2 = decode_pcm(out_chunks[1], "f32le", channels=2)
@@ -211,22 +229,22 @@ def test_per_player_override_and_universal_player_parent(
     mass = _make_mass({proto_id: SimpleNamespace(player_id=proto_id, protocol_parent_id=parent_id)})
 
     # Global enabled = True
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_ENABLED, True)
-    mass.config.set_raw_player_config_value(parent_id, CONF_PLAYER_BCAST_MODE, PLAYER_MODE_GLOBAL)
-    assert resolve_player_broadcast_config(mass, proto_id).enabled is True
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_ENABLED, True)
+    mass.config.set_raw_player_config_value(parent_id, CONF_PLAYER_STREAM_MODE, PLAYER_MODE_GLOBAL)
+    assert resolve_player_stream_config(mass, proto_id).enabled is True
 
     # Parent set to Off -> child protocol player bypassed
-    mass.config.set_raw_player_config_value(parent_id, CONF_PLAYER_BCAST_MODE, PLAYER_MODE_OFF)
-    assert resolve_player_broadcast_config(mass, proto_id).enabled is False
-    assert is_broadcast_dsp_active_for_players(mass, [SimpleNamespace(player_id=proto_id)]) is False
+    mass.config.set_raw_player_config_value(parent_id, CONF_PLAYER_STREAM_MODE, PLAYER_MODE_OFF)
+    assert resolve_player_stream_config(mass, proto_id).enabled is False
+    assert is_stream_dsp_active_for_players(mass, [SimpleNamespace(player_id=proto_id)]) is False
 
     # Parent pinned to specific preset even when global is False!
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_ENABLED, False)
-    mass.config.set_raw_player_config_value(parent_id, CONF_PLAYER_BCAST_MODE, "warm_lounge")
-    resolved = resolve_player_broadcast_config(mass, proto_id)
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_ENABLED, False)
+    mass.config.set_raw_player_config_value(parent_id, CONF_PLAYER_STREAM_MODE, "warm_lounge")
+    resolved = resolve_player_stream_config(mass, proto_id)
     assert resolved.enabled is True
     assert resolved.preset == "warm_lounge"
-    assert is_broadcast_dsp_active_for_players(mass, [SimpleNamespace(player_id=proto_id)]) is True
+    assert is_stream_dsp_active_for_players(mass, [SimpleNamespace(player_id=proto_id)]) is True
 
 
 def test_volume_normalization_keep_by_default_and_optional_bypass() -> None:
@@ -235,15 +253,15 @@ def test_volume_normalization_keep_by_default_and_optional_bypass() -> None:
     assert should_bypass_volume_normalization(mass, "p1") is False
 
     # Enabled with default keep_volume_normalization=True -> still keeps normalization ON
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_ENABLED, True)
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_ENABLED, True)
     assert should_bypass_volume_normalization(mass, "p1") is False
 
     # User explicitly turns keep_volume_normalization OFF -> bypasses MA normalization
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_KEEP_NORM, False)
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_KEEP_NORM, False)
     assert should_bypass_volume_normalization(mass, "p1") is True
 
-    # If player overrides Broadcast DSP to Off -> does NOT bypass MA normalization
-    mass.config.set_raw_player_config_value("p1", CONF_PLAYER_BCAST_MODE, PLAYER_MODE_OFF)
+    # If player overrides Stream DSP to Off -> does NOT bypass MA normalization
+    mass.config.set_raw_player_config_value("p1", CONF_PLAYER_STREAM_MODE, PLAYER_MODE_OFF)
     assert should_bypass_volume_normalization(mass, "p1") is False
 
 
@@ -252,26 +270,26 @@ def test_config_update_syncs_current_and_presets(
 ) -> None:
     monkeypatch.setenv(ENV_PRESETS_DIR, str(tmp_path / "presets"))
     mass = _make_mass()
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_ENABLED, True)
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_PRESET, "modern_radio")
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_FINAL_DRIVE, 3.5)
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_ENABLED, True)
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_PRESET, "modern_radio")
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_FINAL_DRIVE, 3.5)
 
     # Editing a slider auto-saves into Current
-    res = on_broadcast_dsp_config_updated(mass, {f"values/{CONF_BCAST_FINAL_DRIVE}"})
+    res = on_stream_dsp_config_updated(mass, {f"values/{CONF_STREAM_FINAL_DRIVE}"})
     assert res == PRESET_CURRENT
-    assert mass.config.get_raw_core_config_value(CONF_STREAMS, CONF_BCAST_PRESET) == PRESET_CURRENT
+    assert mass.config.get_raw_core_config_value(CONF_STREAMS, CONF_STREAM_PRESET) == PRESET_CURRENT
 
     # Switching preset dropdown loads that preset into sliders without clobbering keep_norm
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_KEEP_NORM, False)
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_PRESET, "warm_lounge")
-    res2 = on_broadcast_dsp_config_updated(mass, {f"values/{CONF_BCAST_PRESET}"})
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_KEEP_NORM, False)
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_PRESET, "warm_lounge")
+    res2 = on_stream_dsp_config_updated(mass, {f"values/{CONF_STREAM_PRESET}"})
     assert res2 == "warm_lounge"
-    assert mass.config.get_raw_core_config_value(CONF_STREAMS, CONF_BCAST_FINAL_DRIVE) == pytest.approx(-1.5)
-    assert mass.config.get_raw_core_config_value(CONF_STREAMS, CONF_BCAST_KEEP_NORM) is False
+    assert mass.config.get_raw_core_config_value(CONF_STREAMS, CONF_STREAM_FINAL_DRIVE) == pytest.approx(0.0)
+    assert mass.config.get_raw_core_config_value(CONF_STREAMS, CONF_STREAM_KEEP_NORM) is False
 
 
 @pytest.mark.asyncio
-async def test_handle_broadcast_dsp_action_coerces_strenum_and_hydrates_values(
+async def test_handle_stream_dsp_action_coerces_strenum_and_hydrates_values(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from enum import StrEnum
@@ -295,8 +313,8 @@ async def test_handle_broadcast_dsp_action_coerces_strenum_and_hydrates_values(
 
     monkeypatch.setenv(ENV_PRESETS_DIR, str(tmp_path / "presets"))
     mass = _make_mass()
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_ENABLED, True)
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_PRESET, "warm_lounge")
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_ENABLED, True)
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_PRESET, "warm_lounge")
     mass.config.set_raw_core_config_value(CONF_STREAMS, "buffer_size", _FakeBufferSize.MAXIMUM)
 
     async def _fake_get_entries():
@@ -306,47 +324,47 @@ async def test_handle_broadcast_dsp_action_coerces_strenum_and_hydrates_values(
                 default_value=_FakeBufferSize.MAXIMUM,
                 options=[_FakeOption(_FakeBufferSize.BALANCED), _FakeOption(_FakeBufferSize.MAXIMUM)],
             ),
-            _FakeEntry(key=CONF_BCAST_ENABLED, default_value=False, type="boolean"),
-            _FakeEntry(key=CONF_BCAST_PRESET, default_value=DEFAULT_PRESET),
-            _FakeEntry(key=CONF_BCAST_FINAL_DRIVE, default_value=1.5, type="float"),
-            _FakeEntry(key=CONF_BCAST_BASS_BOOST, default_value=2.8, type="float"),
+            _FakeEntry(key=CONF_STREAM_ENABLED, default_value=False, type="boolean"),
+            _FakeEntry(key=CONF_STREAM_PRESET, default_value=DEFAULT_PRESET),
+            _FakeEntry(key=CONF_STREAM_FINAL_DRIVE, default_value=1.5, type="float"),
+            _FakeEntry(key=CONF_STREAM_DEEP_BASS, default_value=2.8, type="float"),
             _FakeEntry(key=DIV_AGC, default_value=None, type="divider"),
             _FakeEntry(key=ACTION_LOAD_PRESET, default_value=None, type="action"),
-            _FakeEntry(key=CONF_BCAST_PRESET_NAME, default_value=""),
-            _FakeEntry(key=CONF_BCAST_PRESET_DATA, default_value=""),
+            _FakeEntry(key=CONF_STREAM_PRESET_NAME, default_value=""),
+            _FakeEntry(key=CONF_STREAM_PRESET_DATA, default_value=""),
         )
 
     mass.streams = SimpleNamespace(get_config_entries=_fake_get_entries)
 
     # 1. Load preset action: must coerce StrEnum default_value/value/options to exact `str`,
-    #    keep broadcast_dsp_enabled=True hydrated, and keep divider/action values as None!
-    entries = await handle_broadcast_dsp_action(mass, ACTION_LOAD_PRESET)
+    #    keep stream_dsp_enabled=True hydrated, and keep divider/action values as None!
+    entries = await handle_stream_dsp_action(mass, ACTION_LOAD_PRESET)
     by_key = {e.key: e for e in entries}
     assert type(by_key["buffer_size"].default_value) is str
     assert by_key["buffer_size"].default_value == "maximum"
     assert type(by_key["buffer_size"].value) is str
     assert all(type(o.value) is str for o in by_key["buffer_size"].options)
-    assert by_key[CONF_BCAST_ENABLED].value is True
-    assert by_key[CONF_BCAST_FINAL_DRIVE].value == pytest.approx(-1.5)
+    assert by_key[CONF_STREAM_ENABLED].value is True
+    assert by_key[CONF_STREAM_FINAL_DRIVE].value == pytest.approx(0.0)
     assert by_key[DIV_AGC].value is None
     assert by_key[ACTION_LOAD_PRESET].value is None
 
     # 2. Export -> Save -> Delete -> Import all succeed cleanly with exact primitive types
-    exp_entries = await handle_broadcast_dsp_action(mass, ACTION_EXPORT_PRESET)
-    exp_json = {e.key: e for e in exp_entries}[CONF_BCAST_PRESET_DATA].value
+    exp_entries = await handle_stream_dsp_action(mass, ACTION_EXPORT_PRESET)
+    exp_json = {e.key: e for e in exp_entries}[CONF_STREAM_PRESET_DATA].value
     assert '"warm_lounge"' in exp_json
 
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_PRESET_NAME, "Evening Test")
-    saved_entries = await handle_broadcast_dsp_action(mass, ACTION_SAVE_PRESET)
-    assert {e.key: e for e in saved_entries}[CONF_BCAST_PRESET].value == "evening_test"
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_PRESET_NAME, "Evening Test")
+    saved_entries = await handle_stream_dsp_action(mass, ACTION_SAVE_PRESET)
+    assert {e.key: e for e in saved_entries}[CONF_STREAM_PRESET].value == "evening_test"
 
-    del_entries = await handle_broadcast_dsp_action(mass, ACTION_DELETE_PRESET)
-    assert {e.key: e for e in del_entries}[CONF_BCAST_PRESET].value == DEFAULT_PRESET
+    del_entries = await handle_stream_dsp_action(mass, ACTION_DELETE_PRESET)
+    assert {e.key: e for e in del_entries}[CONF_STREAM_PRESET].value == DEFAULT_PRESET
 
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_PRESET_DATA, exp_json)
-    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_BCAST_PRESET_NAME, "Reimported")
-    imp_entries = await handle_broadcast_dsp_action(mass, ACTION_IMPORT_PRESET)
-    assert {e.key: e for e in imp_entries}[CONF_BCAST_PRESET].value == "reimported"
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_PRESET_DATA, exp_json)
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_PRESET_NAME, "Reimported")
+    imp_entries = await handle_stream_dsp_action(mass, ACTION_IMPORT_PRESET)
+    assert {e.key: e for e in imp_entries}[CONF_STREAM_PRESET].value == "reimported"
 
 
 def test_sectioned_advanced_ui_entries_and_translations(
@@ -385,46 +403,79 @@ def test_sectioned_advanced_ui_entries_and_translations(
     monkeypatch.setitem(sys.modules, "music_assistant_models.enums", fake_en)
     monkeypatch.setenv(ENV_PRESETS_DIR, str(tmp_path / "presets"))
 
-    entries = build_broadcast_dsp_entries()
-    assert len(entries) >= 55
+    entries = build_stream_dsp_entries()
+    assert len(entries) >= 70
 
     dividers = [e for e in entries if e.type == _EntryType.DIVIDER]
-    assert len(dividers) == 7
+    assert len(dividers) == 8
 
     by_key = {e.key: e for e in entries}
     keys = [e.key for e in entries]
-    assert by_key[CONF_BCAST_PRESET].default_value == "studio_punch"
+    assert by_key[CONF_STREAM_PRESET].default_value == "studio_punch"
+    assert by_key[CONF_STREAM_STEREO_WIDTH].range == (0, 200)
+    assert by_key[CONF_STREAM_STEREO_WIDTH].default_value == 92
+    assert by_key[DIV_CROSSOVERS].advanced is True
 
     # Sub-toggle controls must sit immediately under their parent toggle and depend on it
-    assert by_key[CONF_BCAST_AGC_MAX_RANGE].depends_on == CONF_BCAST_AGC_ENABLED
-    assert by_key[CONF_BCAST_AGC_BASS_COUPLING].depends_on == CONF_BCAST_AGC_ENABLED
-    assert by_key[CONF_BCAST_BASS_MONO_FREQ].depends_on == CONF_BCAST_BASS_MONO
-    for v3_key in (
-        CONF_BCAST_TRANSIENT_RESTORE,
-        CONF_BCAST_AGC_BASS_COUPLING,
-        CONF_BCAST_WB1_DENSITY,
-        CONF_BCAST_NG_THRESH,
-        CONF_BCAST_FINAL_TREBLE,
-        CONF_BCAST_BASS_IMPACT,
-        CONF_BCAST_BASS_PUNCH,
+    assert by_key[CONF_STREAM_AGC_MAX_RANGE].depends_on == CONF_STREAM_AGC_ENABLED
+    assert by_key[CONF_STREAM_AGC_TARGET].depends_on == CONF_STREAM_AGC_ENABLED
+    assert by_key[CONF_STREAM_AGC_BASS_COUPLING].depends_on == CONF_STREAM_AGC_ENABLED
+    assert by_key[CONF_STREAM_BASS_MONO_FREQ].depends_on == CONF_STREAM_BASS_MONO
+    assert by_key[CONF_STREAM_TRANSIENT_RESTORE].depends_on == CONF_STREAM_TRANSIENT_RESTORE_ENABLED
+    assert by_key[CONF_STREAM_DEHARSH_SPEED].depends_on == CONF_STREAM_DEHARSH_ENABLED
+    assert by_key[CONF_STREAM_OUTPUT_LUFS_TARGET].depends_on == CONF_STREAM_OUTPUT_TARGET_LOCK
+
+    # Keep top-level view macro-only: all deeper engineering & newly backported controls sit in Advanced
+    for adv_key in (
+        CONF_STREAM_TRANSIENT_RESTORE_ENABLED,
+        CONF_STREAM_TRANSIENT_RESTORE,
+        CONF_STREAM_AGC_TARGET,
+        CONF_STREAM_AGC_BASS_COUPLING,
+        CONF_STREAM_LOW_END_ENABLED,
+        CONF_STREAM_CLARITY_ENABLED,
+        CONF_STREAM_MULTIBAND_ENABLED,
+        CONF_STREAM_DENSITY_ENABLED,
+        CONF_STREAM_PUNCH_ENABLED,
+        CONF_STREAM_WB1_DENSITY,
+        CONF_STREAM_NG_THRESH,
+        CONF_STREAM_STEREO_PRESERVE_PAN,
+        CONF_STREAM_FINAL_LIMITER_ENABLED,
+        CONF_STREAM_DEHARSH_ENABLED,
+        CONF_STREAM_DEHARSH_SPEED,
+        CONF_STREAM_FINAL_TREBLE,
+        CONF_STREAM_OUTPUT_GAIN,
+        CONF_STREAM_OUTPUT_TARGET_LOCK,
+        CONF_STREAM_OUTPUT_LUFS_TARGET,
+        CONF_STREAM_OUTPUT_AUTO_GAIN,
+        CONF_STREAM_BASS_IMPACT,
+        CONF_STREAM_BASS_PUNCH,
+        *CONF_STREAM_CROSSOVER_KEYS,
     ):
-        assert v3_key in by_key and by_key[v3_key].advanced is True
+        assert adv_key in by_key and by_key[adv_key].advanced is True
+
     stereo_children = (
-        CONF_BCAST_STEREO_WIDTH,
-        *CONF_BCAST_STEREO_ZONE_KEYS,
-        CONF_BCAST_STEREO_MAX_BOOST,
-        CONF_BCAST_STEREO_MAX_ATTEN,
+        CONF_STREAM_STEREO_WIDTH,
+        CONF_STREAM_STEREO_PRESERVE_PAN,
+        *CONF_STREAM_STEREO_ZONE_KEYS,
+        CONF_STREAM_STEREO_MAX_BOOST,
+        CONF_STREAM_STEREO_MAX_ATTEN,
     )
-    stereo_toggle_idx = keys.index(CONF_BCAST_STEREO_WIDTH_ENABLED)
+    stereo_toggle_idx = keys.index(CONF_STREAM_STEREO_WIDTH_ENABLED)
     assert keys.index(DIV_STEREO) < stereo_toggle_idx
     for offset, skey in enumerate(stereo_children, start=1):
         assert keys[stereo_toggle_idx + offset] == skey
-        assert by_key[skey].depends_on == CONF_BCAST_STEREO_WIDTH_ENABLED
+        assert by_key[skey].depends_on == CONF_STREAM_STEREO_WIDTH_ENABLED
 
     # Every entry (including labeled section dividers) must have matching English translation keys
     for entry in entries:
         assert f"core.streams.config_entries.{entry.key}.label" in TRANSLATION_ENTRIES
         assert f"core.streams.config_entries.{entry.key}.description" in TRANSLATION_ENTRIES
+
+    # Stereo width uses the clean 0..200% standard scale directly
+    mass = _make_mass()
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_STEREO_WIDTH, 135)
+    resolved_w = global_config_from_mass(mass)
+    assert resolved_w.stereo_width_pct == pytest.approx(135.0)
 
 
 def test_patchers_are_idempotent_on_minimal_fixtures() -> None:
@@ -457,7 +508,7 @@ def test_patchers_are_idempotent_on_minimal_fixtures() -> None:
     sc_once = patch_streams_controller_source(sc_fixture)
     assert patch_streams_controller_source(sc_once) == sc_once
     assert "handle_config_action" in sc_once
-    assert "wrap_broadcast_dsp_stream" in sc_once
+    assert "wrap_stream_dsp_stream" in sc_once
 
     au_fixture = """
             or any(self._resolve_player_dsp_config(player).enabled for player in players)
@@ -477,7 +528,7 @@ def test_patchers_are_idempotent_on_minimal_fixtures() -> None:
 """
     au_once = patch_streams_audio_source(au_fixture)
     assert patch_streams_audio_source(au_once) == au_once
-    assert "is_broadcast_dsp_active_for_players" in au_once
+    assert "is_stream_dsp_active_for_players" in au_once
     assert "should_bypass_volume_normalization" in au_once
 
     pl_fixture = """
@@ -488,9 +539,9 @@ def test_patchers_are_idempotent_on_minimal_fixtures() -> None:
 """
     pl_once = patch_config_players_source(pl_fixture)
     assert patch_config_players_source(pl_once) == pl_once
-    assert "build_player_broadcast_entry" in pl_once
+    assert "build_player_stream_entry" in pl_once
 
     en_once = patch_translations_source("{}\n")
     assert patch_translations_source(en_once) == en_once
-    assert "common.config_categories.broadcast_dsp" in en_once
+    assert "common.config_categories.stream_dsp" in en_once
     assert len(TRANSLATION_ENTRIES) >= 60

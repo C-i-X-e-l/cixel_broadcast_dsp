@@ -1,4 +1,4 @@
-"""Pure-NumPy broadcast audio analyzer (LUFS, LRA, 4x True Peak, 7-band spectrum, stereo)."""
+"""Pure-NumPy stream audio analyzer (LUFS, LRA, 4x True Peak, 7-band spectrum, stereo)."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ BAND_EDGES_HZ: tuple[tuple[float, float], ...] = (
 
 @dataclass(frozen=True)
 class AudioAnalysis:
-    """Broadcast metering summary for an audio buffer."""
+    """Stream metering summary for an audio buffer."""
 
     duration_sec: float
     integrated_lufs: float
@@ -115,7 +115,7 @@ def _db(val: float, floor: float = -120.0) -> float:
 
 
 def analyze_audio(samples: np.ndarray, sample_rate: int) -> AudioAnalysis:
-    """Compute broadcast loudness, peak, spectral balance, and stereo metrics."""
+    """Compute stream loudness, peak, spectral balance, and stereo metrics."""
     arr = np.asarray(samples, dtype=np.float64)
     if arr.ndim == 1:
         arr = np.repeat(arr[:, None], 2, axis=1)
@@ -264,9 +264,9 @@ def format_comparison_report(
     ref: AudioAnalysis | None = None,
     ref_label: str = "Reference",
 ) -> str:
-    """Format a readable side-by-side broadcast loudness & 7-band spectral report."""
+    """Format a readable side-by-side stream loudness & 7-band spectral report."""
     lines: list[str] = []
-    header = f"=== Broadcast DSP Report ({preset_name}) ==="
+    header = f"=== Stream DSP Report ({preset_name}) ==="
     lines.append(header)
     if ref is not None:
         lines.append(f"{'Metric':<28} {'Input':>10} {'Processed':>10} {ref_label:>12} {'Delta(Ref)':>11}")

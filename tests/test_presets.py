@@ -1,4 +1,4 @@
-"""Tests for on-disk /data/broadcast_dsp_presets/ store and JSON import/export."""
+"""Tests for on-disk /data/stream_dsp_presets/ store and JSON import/export."""
 
 from __future__ import annotations
 
@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from cixel_broadcast_dsp.config import DEFAULT_PRESET, PRESETS, BroadcastDspConfig
-from cixel_broadcast_dsp.presets import (
+from cixpack_stream_dsp.config import DEFAULT_PRESET, PRESETS, StreamDspConfig
+from cixpack_stream_dsp.presets import (
     PRESET_CURRENT,
     delete_preset_file,
     ensure_default_presets,
@@ -22,7 +22,7 @@ from cixel_broadcast_dsp.presets import (
 
 
 def test_populate_and_list_presets_alphabetical(tmp_path: Path) -> None:
-    pdir = tmp_path / "broadcast_dsp_presets"
+    pdir = tmp_path / "stream_dsp_presets"
     ensure_default_presets(pdir)
     files = sorted(p.name for p in pdir.glob("*.json"))
     assert len(files) == len(PRESETS)
@@ -52,7 +52,7 @@ def test_save_current_and_named_preset_and_delete(tmp_path: Path) -> None:
     pdir = tmp_path / "presets"
     ensure_default_presets(pdir)
 
-    cfg = BroadcastDspConfig.from_preset("modern_radio", {"final_drive_db": 3.3, "bass_boost_db": 4.0})
+    cfg = StreamDspConfig.from_preset("modern_radio", {"final_drive_db": 3.3, "deep_bass_db": 4.0})
     cur_path = save_current_preset(cfg, pdir)
     assert cur_path is not None and cur_path.name == "current.json"
     assert load_preset_by_slug(PRESET_CURRENT, pdir).final_drive_db == pytest.approx(3.3)
@@ -78,7 +78,7 @@ def test_save_current_and_named_preset_and_delete(tmp_path: Path) -> None:
 
 
 def test_export_and_import_json_roundtrip() -> None:
-    orig = BroadcastDspConfig.from_preset(
+    orig = StreamDspConfig.from_preset(
         "classic_fm",
         {
             "final_drive_db": 1.8,
@@ -106,20 +106,73 @@ def test_export_and_import_json_roundtrip() -> None:
     assert parsed.band_lim_offset_db == pytest.approx([0.0, 0.5, 0.0, 0.0, -0.5, -1.0, -1.0])
 
 
-def test_legacy_v1_preset_json_migrates_cleanly() -> None:
-    legacy_payload = json.dumps(
+def test_partial_preset_json_inherits_base_preset() -> None:
+    partial_payload = json.dumps(
         {
-            "name": "Legacy Radio",
+            "name": "Evening Custom",
             "preset": "modern_radio",
             "final_drive_db": 2.2,
-            "bass_boost_db": 4.0,
-            "agc_gate_db": -44.0,
+            "deep_bass_db": 4.0,
+            "stereo_width_pct": 88.0,
+            "phase_rotator_enabled": True,
         }
     )
-    name, parsed = parse_preset_json(legacy_payload)
-    assert name == "Legacy Radio"
+    name, parsed = parse_preset_json(partial_payload)
+    assert name == "Evening Custom"
     assert parsed.final_drive_db == pytest.approx(2.2)
     assert parsed.deep_bass_db == pytest.approx(4.0)
-    assert parsed.mid_bass_db == pytest.approx(2.6)
-    assert parsed.agc_freeze_db == pytest.approx(-44.0)
+    assert parsed.stereo_width_pct == pytest.approx(88.0)
+    assert parsed.phase_rotator is True
     assert parsed.agc_gate_slow_db > parsed.agc_freeze_db
+
+
+def test_desktop_stream_processor_json_import_roundtrip() -> None:
+    """JSON exported from CixPack Stream Processor desktop/VST3 imports losslessly into Music Assistant."""
+    desktop_json = json.dumps(
+        {
+            "name": "Studio Master",
+            "preset": "studio_punch",
+            "enabled": True,
+            "agc_enabled": True,
+            "agc_target_db": -19.5,
+            "stereo_width_enabled": True,
+            "stereo_width_pct": 92.0,
+            "stereo_preserve_pan_enabled": True,
+            "transient_restore_enabled": True,
+            "deharsh_enabled": True,
+            "deharsh_speed_pct": 65.0,
+            "final_limiter_enabled": True,
+            "output_gain_db": -0.5,
+            "output_target_lock_enabled": True,
+            "output_lufs_target_db": -14.5,
+            "output_auto_gain_enabled": False,
+            "multiband_enabled": True,
+            "density_enabled": True,
+            "punch_enabled": True,
+            "low_end_enabled": True,
+            "clarity_enabled": True,
+            "crossover_freqs_hz": [55.0, 145.0, 380.0, 1150.0, 3400.0, 8800.0],
+            "band_trim_db": [10.0, 1.2, -0.5, 0.0, 0.8, -1.0, 2.5],
+        }
+    )
+    name, parsed = parse_preset_json(desktop_json)
+    assert name == "Studio Master"
+    assert parsed.stereo_width_pct == pytest.approx(92.0)
+    assert parsed.agc_target_db == pytest.approx(-19.5)
+    assert parsed.stereo_preserve_pan_enabled is True
+    assert parsed.deharsh_speed_pct == pytest.approx(65.0)
+    assert parsed.output_gain_db == pytest.approx(-0.5)
+    assert parsed.output_target_lock_enabled is True
+    assert parsed.output_lufs_target_db == pytest.approx(-14.5)
+    assert parsed.crossover_freqs_hz == pytest.approx([55.0, 145.0, 380.0, 1150.0, 3400.0, 8800.0])
+    assert parsed.band_trim_db[0] == pytest.approx(10.0)
+
+    # Re-export uses flat standard JSON (no schema_version) and roundtrips cleanly
+    re_exported = export_preset_json(parsed, display_name=name)
+    raw = json.loads(re_exported)
+    assert "schema_version" not in raw
+    _, reparsed = parse_preset_json(re_exported)
+    assert reparsed.stereo_width_pct == pytest.approx(92.0)
+    assert reparsed.agc_target_db == pytest.approx(-19.5)
+    assert reparsed.crossover_freqs_hz == pytest.approx([55.0, 145.0, 380.0, 1150.0, 3400.0, 8800.0])
+

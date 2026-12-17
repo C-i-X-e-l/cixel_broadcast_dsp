@@ -1,4 +1,4 @@
-name: Build & Publish cixel_broadcast_dsp Docker Image
+name: Build & Publish cixpack_stream_dsp Docker Image
 
 on:
   push:
@@ -41,8 +41,8 @@ jobs:
         run: |
           cargo test --release
           cargo build --release
-          mkdir -p ../cixel_broadcast_dsp/native
-          cp target/release/libcixel_broadcast_dsp.so ../cixel_broadcast_dsp/native/
+          mkdir -p ../cixpack_stream_dsp/native
+          cp target/release/libcixpack_stream_dsp.so ../cixpack_stream_dsp/native/
 
       - uses: actions/setup-python@v5
         with:
@@ -96,6 +96,7 @@ jobs:
           build-args: |
             MA_VERSION=${{ steps.vars.outputs.ma_version }}
             BASE_IMAGE=${{ steps.vars.outputs.base_image }}
+            REPO_URL=https://github.com/${{ github.repository }}
           tags: |
             ${{ steps.vars.outputs.image_lower }}:${{ steps.vars.outputs.ma_version }}
             ${{ steps.vars.outputs.image_lower }}:latest

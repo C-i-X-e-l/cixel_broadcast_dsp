@@ -1,4 +1,4 @@
-"""Tests for the Rust 7-band broadcast DSP core via the Python ctypes bridge and metering."""
+"""Tests for the Rust 7-band stream DSP core via the Python ctypes bridge and metering."""
 
 from __future__ import annotations
 
@@ -7,10 +7,10 @@ import math
 import numpy as np
 import pytest
 
-from cixel_broadcast_dsp import DEFAULT_PRESET, PRESETS, BroadcastDspConfig, BroadcastDspEngine
-from cixel_broadcast_dsp.metering import analyze_audio, format_comparison_report
-from cixel_broadcast_dsp.native_bridge import _CDspMetrics, _CDspParams, load_native_library
-from cixel_broadcast_dsp.pcm import decode_pcm, encode_pcm
+from cixpack_stream_dsp import DEFAULT_PRESET, PRESETS, StreamDspConfig, StreamDspEngine
+from cixpack_stream_dsp.metering import analyze_audio, format_comparison_report
+from cixpack_stream_dsp.native_bridge import _CDspMetrics, _CDspParams, load_native_library
+from cixpack_stream_dsp.pcm import decode_pcm, encode_pcm
 
 
 def _make_music_like_stereo(sr: int = 44100, seconds: float = 3.0) -> np.ndarray:
@@ -40,9 +40,9 @@ def _make_music_like_stereo(sr: int = 44100, seconds: float = 3.0) -> np.ndarray
 def test_all_builtin_presets_obey_true_peak_ceiling(slug: str) -> None:
     sr = 44100
     src = _make_music_like_stereo(sr, seconds=2.5)
-    cfg = BroadcastDspConfig.from_preset(slug)
+    cfg = StreamDspConfig.from_preset(slug)
 
-    with BroadcastDspEngine(sr, cfg) as eng:
+    with StreamDspEngine(sr, cfg) as eng:
         out = eng.process_array(src)
         m = eng.metrics()
 
@@ -57,12 +57,12 @@ def test_all_builtin_presets_obey_true_peak_ceiling(slug: str) -> None:
 
 
 def test_preset_loudness_hierarchy() -> None:
-    """Denser broadcast presets should produce higher integrated loudness than transparent."""
+    """Denser stream presets should produce higher integrated loudness than transparent."""
     sr = 44100
     src = _make_music_like_stereo(sr, seconds=3.5)
     lufs = {}
     for slug in ("transparent", "classic_fm", "modern_radio", "punchy_chr"):
-        with BroadcastDspEngine(sr, BroadcastDspConfig.from_preset(slug)) as eng:
+        with StreamDspEngine(sr, StreamDspConfig.from_preset(slug)) as eng:
             lufs[slug] = analyze_audio(eng.process_array(src), sr).integrated_lufs
 
     assert lufs["transparent"] < lufs["classic_fm"] < lufs["modern_radio"] < lufs["punchy_chr"]
@@ -71,12 +71,15 @@ def test_preset_loudness_hierarchy() -> None:
 def test_bypass_mode_is_bit_transparent() -> None:
     sr = 44100
     src = _make_music_like_stereo(sr, seconds=0.5)
-    cfg = BroadcastDspConfig.from_preset("modern_radio", {"enabled": False})
+    cfg = StreamDspConfig.from_preset("modern_radio", {"enabled": False})
 
-    with BroadcastDspEngine(sr, cfg) as eng:
+    with StreamDspEngine(sr, cfg) as eng:
+        lat = eng.latency_samples
         out = eng.process_array(src)
 
-    assert np.allclose(out, src, atol=1e-6)
+    # Latency-aligned dry bypass guarantees click-free mid-stream ON <-> OFF toggling
+    assert lat > 0
+    assert np.allclose(out[lat:], src[:-lat], atol=1e-6)
 
 
 def test_live_parameter_morphing_has_no_clicks() -> None:
@@ -85,9 +88,9 @@ def test_live_parameter_morphing_has_no_clicks() -> None:
     tone = (0.15 * np.sin(2.0 * math.pi * 440.0 * t)).astype(np.float32)
     src = np.stack([tone, tone], axis=1)
 
-    with BroadcastDspEngine(sr, BroadcastDspConfig.from_preset("transparent")) as eng:
+    with StreamDspEngine(sr, StreamDspConfig.from_preset("transparent")) as eng:
         part1 = eng.process_array(src[:sr])
-        eng.update_config(BroadcastDspConfig.from_preset("modern_radio"))
+        eng.update_config(StreamDspConfig.from_preset("modern_radio"))
         part2 = eng.process_array(src[sr:])
 
     combined = np.concatenate([part1, part2], axis=0)
@@ -106,62 +109,71 @@ def test_stereo_enhancer_widens_narrow_mids_and_anchors_bass() -> None:
     sub_l = 0.10 * np.sin(2.0 * math.pi * 60.0 * t)
     sub_r = -0.10 * np.sin(2.0 * math.pi * 60.0 * t)  # out-of-phase sub should be pulled mono
 
-    # Case A: adaptive target-width stereo on narrow vs wide midrange:
+    # Case A: adaptive target-width stereo on narrow vs wide midrange (0..200% scale, 100% = balanced):
     # - stereo_width_enabled=False leaves raw stereo completely untouched
-    # - positive stereo_width_pct widens narrow midrange toward a wider target
-    # - negative stereo_width_pct tightens wide midrange toward a narrower target
+    # - 100% gently balances narrow tracks toward natural stereo
+    # - 180% widens further; 60% tightens wide tracks cleanly; 0% collapses to full mono
     narrow = np.stack([mid + side_mid, mid - side_mid], axis=1).astype(np.float32)
     wide_side = 0.11 * np.sin(2.0 * math.pi * 1020.0 * t)
     wide = np.stack([mid + wide_side, mid - wide_side], axis=1).astype(np.float32)
 
-    cfg_w0 = BroadcastDspConfig.from_preset(
-        "transparent", {"stereo_width_enabled": True, "stereo_width_pct": 0.0, "bass_mono_enabled": False}
+    cfg_w100 = StreamDspConfig.from_preset(
+        "transparent",
+        {"stereo_width_enabled": True, "stereo_width_pct": 100.0, "bass_mono_enabled": False},
     )
-    cfg_w80 = BroadcastDspConfig.from_preset(
+    cfg_w180 = StreamDspConfig.from_preset(
         "transparent",
         {
             "stereo_width_enabled": True,
-            "stereo_width_pct": 80.0,
+            "stereo_width_pct": 180.0,
             "stereo_max_boost_db": 6.0,
             "bass_mono_enabled": False,
         },
     )
-    cfg_w80_off = BroadcastDspConfig.from_preset(
-        "transparent", {"stereo_width_enabled": False, "stereo_width_pct": 80.0, "bass_mono_enabled": False}
+    cfg_w180_off = StreamDspConfig.from_preset(
+        "transparent",
+        {"stereo_width_enabled": False, "stereo_width_pct": 180.0, "bass_mono_enabled": False},
     )
-    cfg_wm40 = BroadcastDspConfig.from_preset(
+    cfg_w60 = StreamDspConfig.from_preset(
         "transparent",
         {
             "stereo_width_enabled": True,
-            "stereo_width_pct": -40.0,
+            "stereo_width_pct": 60.0,
             "stereo_max_atten_db": 6.0,
             "bass_mono_enabled": False,
         },
     )
+    cfg_mono = StreamDspConfig.from_preset(
+        "transparent",
+        {"stereo_width_enabled": True, "stereo_width_pct": 0.0, "bass_mono_enabled": False},
+    )
     s_raw_narrow = analyze_audio(narrow, sr).side_to_mid_db
     s_raw_wide = analyze_audio(wide, sr).side_to_mid_db
     with (
-        BroadcastDspEngine(sr, cfg_w0) as e0,
-        BroadcastDspEngine(sr, cfg_w80) as e80,
-        BroadcastDspEngine(sr, cfg_w80_off) as e80_off,
-        BroadcastDspEngine(sr, cfg_wm40) as em40,
+        StreamDspEngine(sr, cfg_w100) as e100,
+        StreamDspEngine(sr, cfg_w180) as e180,
+        StreamDspEngine(sr, cfg_w180_off) as e180_off,
+        StreamDspEngine(sr, cfg_w60) as e60,
+        StreamDspEngine(sr, cfg_mono) as emono,
     ):
-        s0 = analyze_audio(e0.process_array(narrow), sr).side_to_mid_db
-        s80 = analyze_audio(e80.process_array(narrow), sr).side_to_mid_db
-        s80_off = analyze_audio(e80_off.process_array(narrow), sr).side_to_mid_db
-        sm40_wide = analyze_audio(em40.process_array(wide), sr).side_to_mid_db
-        m80 = e80.metrics()
-        mm40 = em40.metrics()
+        s100 = analyze_audio(e100.process_array(narrow), sr).side_to_mid_db
+        s180 = analyze_audio(e180.process_array(narrow), sr).side_to_mid_db
+        s180_off = analyze_audio(e180_off.process_array(narrow), sr).side_to_mid_db
+        s60_wide = analyze_audio(e60.process_array(wide), sr).side_to_mid_db
+        smono_wide = analyze_audio(emono.process_array(wide)[sr:], sr).side_to_mid_db
+        m180 = e180.metrics()
+        m60 = e60.metrics()
     # Stereo width disabled bypasses adaptive imaging completely (matches raw input S/M)
-    assert abs(s80_off - s_raw_narrow) < 0.1
-    # Adaptive target-width imaging at 0% gently pulls narrow tracks toward balanced stereo;
-    # +80% widens further; -40% tightens wide tracks cleanly
-    assert s0 > s_raw_narrow + 1.5
-    assert s80 > s0 + 1.5
-    assert sm40_wide < s_raw_wide - 2.5
+    assert abs(s180_off - s_raw_narrow) < 0.1
+    # Adaptive target-width imaging at 100% balances narrow tracks; 180% widens further;
+    # 60% tightens wide tracks cleanly; 0% collapses to full mono
+    assert s100 > s_raw_narrow + 1.5
+    assert s180 > s100 + 1.5
+    assert s60_wide < s_raw_wide - 2.5
+    assert smono_wide < -35.0
     # Band 4 (400-1.2kHz -> stereo_band_gain_db[1]) reports positive boost when widened, negative when tightened
-    assert m80.stereo_band_gain_db[1] > 1.0
-    assert mm40.stereo_band_gain_db[1] < -1.5
+    assert m180.stereo_band_gain_db[1] > 1.0
+    assert m60.stereo_band_gain_db[1] < -1.5
 
     # Case B: Multiband stereo trims act independently across zones (tighten low-mids, widen highs)
     low_mid_m = 0.08 * np.sin(2.0 * math.pi * 250.0 * t)
@@ -171,30 +183,30 @@ def test_stereo_enhancer_widens_narrow_mids_and_anchors_bass() -> None:
     mb_sig = np.stack([low_mid_m + low_mid_s + hi_m + hi_s, low_mid_m - low_mid_s + hi_m - hi_s], axis=1).astype(
         np.float32
     )
-    cfg_mb = BroadcastDspConfig.from_preset(
+    cfg_mb = StreamDspConfig.from_preset(
         "transparent",
         {
             "stereo_width_enabled": True,
-            "stereo_width_pct": 0.0,
+            "stereo_width_pct": 100.0,
             "stereo_band_trim_pct": [-30.0, 0.0, 0.0, 30.0],
             "stereo_max_boost_db": 6.0,
             "stereo_max_atten_db": 6.0,
             "bass_mono_enabled": False,
         },
     )
-    with BroadcastDspEngine(sr, cfg_mb) as emb:
+    with StreamDspEngine(sr, cfg_mb) as emb:
         _ = emb.process_array(mb_sig)
         mmb = emb.metrics()
     assert mmb.stereo_band_gain_db[0] < -0.8  # Band 3 (150-400 Hz) tightened
     assert mmb.stereo_band_gain_db[3] > 0.8   # Band 6 (3.5-9 kHz) widened
 
-    # Case C: wide 60 Hz sub -> independent Mono Bass collapses side energy below cutoff even at width == 0%
+    # Case C: wide 60 Hz sub -> independent Mono Bass collapses side energy below cutoff even at width == 100%
     wide_sub = np.stack([sub_l, sub_r], axis=1).astype(np.float32)
-    cfg_bm_off = BroadcastDspConfig.from_preset("transparent", {"stereo_width_pct": 0.0, "bass_mono_enabled": False})
-    cfg_bm_on = BroadcastDspConfig.from_preset(
-        "transparent", {"stereo_width_pct": 0.0, "bass_mono_enabled": True, "bass_mono_freq_hz": 150.0}
+    cfg_bm_off = StreamDspConfig.from_preset("transparent", {"stereo_width_pct": 100.0, "bass_mono_enabled": False})
+    cfg_bm_on = StreamDspConfig.from_preset(
+        "transparent", {"stereo_width_pct": 100.0, "bass_mono_enabled": True, "bass_mono_freq_hz": 150.0}
     )
-    with BroadcastDspEngine(sr, cfg_bm_off) as e0, BroadcastDspEngine(sr, cfg_bm_on) as e1:
+    with StreamDspEngine(sr, cfg_bm_off) as e0, StreamDspEngine(sr, cfg_bm_on) as e1:
         out0 = e0.process_array(wide_sub)
         out1 = e1.process_array(wide_sub)
     side_rms_0 = float(np.sqrt(np.mean((0.5 * (out0[:, 0] - out0[:, 1])) ** 2)))
@@ -207,7 +219,7 @@ def test_pcm_bytes_roundtrip_all_formats(pcm_fmt: str) -> None:
     sr = 44100
     src = _make_music_like_stereo(sr, seconds=0.25)
     raw_in = encode_pcm(src, pcm_fmt)
-    with BroadcastDspEngine(sr, BroadcastDspConfig.from_preset("modern_radio")) as eng:
+    with StreamDspEngine(sr, StreamDspConfig.from_preset("modern_radio")) as eng:
         raw_out = eng.process_pcm_bytes(raw_in, pcm_format=pcm_fmt, channels=2)
     assert len(raw_out) == len(raw_in)
     decoded = decode_pcm(raw_out, pcm_fmt, channels=2)
@@ -219,7 +231,7 @@ def test_mono_input_processing() -> None:
     sr = 44100
     t = np.arange(sr // 2, dtype=np.float32) / sr
     mono = (0.2 * np.sin(2.0 * math.pi * 440.0 * t))[:, None]
-    with BroadcastDspEngine(sr, BroadcastDspConfig.from_preset("modern_radio")) as eng:
+    with StreamDspEngine(sr, StreamDspConfig.from_preset("modern_radio")) as eng:
         out = eng.process_array(mono)
     assert out.shape == mono.shape
     assert np.all(np.isfinite(out))
@@ -231,7 +243,7 @@ def test_agc_disable_holds_zero_agc_gain() -> None:
     quiet = (0.03 * np.sin(2.0 * math.pi * 440.0 * t)).astype(np.float32)
     src = np.stack([quiet, quiet], axis=1)
 
-    with BroadcastDspEngine(sr, BroadcastDspConfig.from_preset("modern_radio", {"agc_enabled": False})) as eng:
+    with StreamDspEngine(sr, StreamDspConfig.from_preset("modern_radio", {"agc_enabled": False})) as eng:
         _ = eng.process_array(src)
         assert abs(eng.metrics().agc_gain_db) < 0.05
 
@@ -243,9 +255,9 @@ def test_agc_max_range_db_caps_boost() -> None:
     quiet = (0.07 * np.sin(2.0 * math.pi * 440.0 * t)).astype(np.float32)
     src = np.stack([quiet, quiet], axis=1)
 
-    with BroadcastDspEngine(
+    with StreamDspEngine(
         sr,
-        BroadcastDspConfig.from_preset(
+        StreamDspConfig.from_preset(
             "modern_radio",
             {"agc_enabled": True, "range_pct": 100.0, "agc_max_range_db": 3.0, "agc_speed_pct": 55.0},
         ),
@@ -265,7 +277,7 @@ def test_dual_threshold_agc_slow_gate_and_freeze() -> None:
     very_quiet = (0.0035 * np.sin(2.0 * math.pi * 440.0 * t)).astype(np.float32)
     src_freeze = np.stack([very_quiet, very_quiet], axis=1)
 
-    cfg = BroadcastDspConfig.from_preset(
+    cfg = StreamDspConfig.from_preset(
         "studio_punch",
         {
             "agc_enabled": True,
@@ -275,7 +287,7 @@ def test_dual_threshold_agc_slow_gate_and_freeze() -> None:
             "agc_speed_pct": 45.0,
         },
     )
-    with BroadcastDspEngine(sr, cfg) as e_slow, BroadcastDspEngine(sr, cfg) as e_freeze:
+    with StreamDspEngine(sr, cfg) as e_slow, StreamDspEngine(sr, cfg) as e_freeze:
         _ = e_slow.process_array(src_slow)
         _ = e_freeze.process_array(src_freeze)
         g_slow = e_slow.metrics().agc_gain_db
@@ -292,7 +304,7 @@ def test_c_abi_struct_size_and_default_preset_parity() -> None:
     assert lib.dsp_params_size() == ctypes.sizeof(_CDspParams)
     assert lib.dsp_metrics_size() == ctypes.sizeof(_CDspMetrics)
     assert DEFAULT_PRESET == "studio_punch"
-    cfg = BroadcastDspConfig()
+    cfg = StreamDspConfig()
     assert cfg.preset == "studio_punch"
     assert cfg.bass_mono_enabled is True
     assert cfg.bass_mono_freq_hz == pytest.approx(140.0)
@@ -302,20 +314,24 @@ def test_pro_core_v2_glue_and_hf_limiter() -> None:
     sr = 44100
     # Drive with normal-level (-14 dBFS) music-like signal ending near a beat crest so WB2 engages cleanly
     src = (_make_music_like_stereo(sr, seconds=2.08) * 2.2).astype(np.float32)
-    with BroadcastDspEngine(sr, BroadcastDspConfig.from_preset("studio_punch")) as eng:
+    with StreamDspEngine(sr, StreamDspConfig.from_preset("studio_punch")) as eng:
         _ = eng.process_array(src)
         m = eng.metrics()
     # Both WB1 (pre-multiband) and WB2 (post-multiband) glue stages engage smoothly on full-level music
     assert m.wb1_gr_db < -0.5
     assert m.glue_gr_db < -0.25
 
-    # HF de-esser / brilliance limiter should tame strong 8 kHz energy when hf_limit_db > 0
+    # HF de-esser / brilliance limiter should tame strong 8 kHz energy when deharsh_enabled=True & hf_limit_db > 0
     t = np.arange(sr * 2, dtype=np.float64) / sr
     sibilant = (0.35 * np.sin(2.0 * math.pi * 8000.0 * t)).astype(np.float32)
     sib_stereo = np.stack([sibilant, sibilant], axis=1)
-    cfg_no_hf = BroadcastDspConfig.from_preset("transparent", {"hf_limit_db": 0.0, "final_drive_db": 0.0})
-    cfg_hf = BroadcastDspConfig.from_preset("transparent", {"hf_limit_db": 8.0, "final_drive_db": 0.0})
-    with BroadcastDspEngine(sr, cfg_no_hf) as e0, BroadcastDspEngine(sr, cfg_hf) as e1:
+    cfg_no_hf = StreamDspConfig.from_preset(
+        "transparent", {"deharsh_enabled": False, "hf_limit_db": 0.0, "final_drive_db": 0.0}
+    )
+    cfg_hf = StreamDspConfig.from_preset(
+        "transparent", {"deharsh_enabled": True, "hf_limit_db": 8.0, "final_drive_db": 0.0}
+    )
+    with StreamDspEngine(sr, cfg_no_hf) as e0, StreamDspEngine(sr, cfg_hf) as e1:
         rms0 = float(np.sqrt(np.mean(e0.process_array(sib_stereo)[sr // 2 :] ** 2)))
         rms1 = float(np.sqrt(np.mean(e1.process_array(sib_stereo)[sr // 2 :] ** 2)))
     assert rms1 < rms0 * 0.78
@@ -329,10 +345,10 @@ def test_pro_core_v3_split_band_imd_and_wb1_and_transient_restorer() -> None:
         np.float32
     )
     stereo = np.stack([sig, sig], axis=1)
-    cfg = BroadcastDspConfig.from_preset(
+    cfg = StreamDspConfig.from_preset(
         "studio_punch", {"final_drive_db": 6.0, "clip_vs_limit_pct": 100.0}
     )
-    with BroadcastDspEngine(sr, cfg) as eng:
+    with StreamDspEngine(sr, cfg) as eng:
         out = eng.process_array(stereo)
         m = eng.metrics()
 
@@ -351,11 +367,11 @@ def test_pro_core_v3_split_band_imd_and_wb1_and_transient_restorer() -> None:
 
     # Verify WB1, 2-band AGC, and Dynamic Transient Restorer metrics populate cleanly on pulsed music
     src = (_make_music_like_stereo(sr, seconds=3.0) * 2.4).astype(np.float32)
-    cfg_v3 = BroadcastDspConfig.from_preset(
+    cfg_v3 = StreamDspConfig.from_preset(
         "studio_punch",
         {"transient_restore_pct": 75.0, "wb1_density_pct": 75.0, "agc_bass_coupling_pct": 40.0},
     )
-    with BroadcastDspEngine(sr, cfg_v3) as eng:
+    with StreamDspEngine(sr, cfg_v3) as eng:
         _ = eng.process_array(src)
         m3 = eng.metrics()
     assert m3.transient_boost_db > 0.2
@@ -366,7 +382,7 @@ def test_pro_core_v3_split_band_imd_and_wb1_and_transient_restorer() -> None:
 def test_metering_report_formatting() -> None:
     sr = 44100
     src = _make_music_like_stereo(sr, seconds=2.0)
-    with BroadcastDspEngine(sr, BroadcastDspConfig.from_preset("modern_radio")) as eng:
+    with StreamDspEngine(sr, StreamDspConfig.from_preset("modern_radio")) as eng:
         out = eng.process_array(src)
     report = format_comparison_report(
         analyze_audio(src, sr),
@@ -376,3 +392,63 @@ def test_metering_report_formatting() -> None:
     assert "Integrated Loudness (LUFS)" in report
     assert "True Peak 4x (dBTP)" in report
     assert "Band 7" in report
+
+
+def test_stream_core_v4_crossovers_natural_pan_target_lock_and_toggles() -> None:
+    sr = 48000
+    src = _make_music_like_stereo(sr, seconds=2.5)
+
+    # 1. Default Studio Punch uses open -20 dB AGC target & Natural Pan ON
+    default_cfg = StreamDspConfig()
+    assert default_cfg.agc_target_db == pytest.approx(-20.0)
+    assert default_cfg.stereo_preserve_pan_enabled is True
+    assert default_cfg.stereo_width_pct == pytest.approx(92.0)
+
+    # 2. Custom crossovers + section toggles + Output Loudness Target Lock + reset_loudness_meters
+    cfg_custom = StreamDspConfig.from_preset(
+        "studio_punch",
+        {
+            "crossover_freqs_hz": [50.0, 140.0, 380.0, 1100.0, 3200.0, 8500.0],
+            "agc_target_db": -18.0,
+            "output_target_lock_enabled": True,
+            "output_lufs_target_db": -16.0,
+            "deharsh_speed_pct": 70.0,
+            "band_trim_db": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        },
+    )
+    with StreamDspEngine(sr, cfg_custom) as eng:
+        out = eng.process_array(src)
+        eng.reset_loudness_meters()
+        out2 = eng.process_array(src[: sr // 2])
+    assert np.all(np.isfinite(out))
+    assert np.all(np.isfinite(out2))
+
+    # 3. Natural Pan preserves hard-panned L-only audio far better than Tightened Pan
+    t = np.arange(sr * 2, dtype=np.float64) / sr
+    left_only = (0.18 * np.sin(2.0 * math.pi * 800.0 * t)).astype(np.float32)
+    hard_pan = np.stack([left_only, np.zeros_like(left_only)], axis=1)
+    cfg_nat = StreamDspConfig.from_preset(
+        "studio_punch",
+        {
+            "stereo_width_enabled": True,
+            "stereo_width_pct": 85.0,
+            "stereo_preserve_pan_enabled": True,
+            "bass_mono_enabled": False,
+        },
+    )
+    cfg_tight = StreamDspConfig.from_preset(
+        "studio_punch",
+        {
+            "stereo_width_enabled": True,
+            "stereo_width_pct": 85.0,
+            "stereo_preserve_pan_enabled": False,
+            "bass_mono_enabled": False,
+        },
+    )
+    with StreamDspEngine(sr, cfg_nat) as e_nat, StreamDspEngine(sr, cfg_tight) as e_tight:
+        o_nat = e_nat.process_array(hard_pan)[sr // 2 :]
+        o_tight = e_tight.process_array(hard_pan)[sr // 2 :]
+    leak_nat = float(np.sqrt(np.mean(o_nat[:, 1] ** 2))) / max(float(np.sqrt(np.mean(o_nat[:, 0] ** 2))), 1e-9)
+    leak_tight = float(np.sqrt(np.mean(o_tight[:, 1] ** 2))) / max(float(np.sqrt(np.mean(o_tight[:, 0] ** 2))), 1e-9)
+    assert leak_nat < leak_tight * 0.5
+
