@@ -18,8 +18,8 @@ from dataclasses import dataclass
 
 import numpy as np
 import numpy.typing as npt
-from numba import njit
 
+from ._jit import njit
 from .py_biquad import (
     biquad_allpass_2nd,
     biquad_high_shelf,
@@ -131,7 +131,7 @@ FC_GOV_RATIO = 28
 FC_UPPER_CLIP_SCALE = 29
 FC_LEN = 30
 
-# FinalLimiterState scalar array indices (float64[42])
+# FinalLimiterState scalar array indices (float64[38])
 FS_ENV_C = 0
 FS_PWR_L1 = 1
 FS_PWR_L2 = 2

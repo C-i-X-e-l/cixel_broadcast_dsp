@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from enum import Enum
 import logging
+from enum import Enum
 from typing import Any
 
 from .config import (
@@ -1583,6 +1583,20 @@ def _resolve_player_mode(mass: Any, player_id: str | None) -> str:
             if mode != PLAYER_MODE_GLOBAL:
                 return mode
     return PLAYER_MODE_GLOBAL
+
+
+def is_player_stream_enabled_fast(mass: Any, player_id: str | None = None) -> bool:
+    """Fast 2-lookup check for whether stream DSP is enabled for a player (avoids config rebuild)."""
+    if mass is None or not hasattr(mass, "config"):
+        return False
+    mode = _resolve_player_mode(mass, player_id)
+    if mode == PLAYER_MODE_OFF:
+        return False
+    if mode == PLAYER_MODE_GLOBAL:
+        return bool(_get_raw(mass, CONF_STREAM_ENABLED, False))
+    if load_preset_by_slug(mode) is not None:
+        return True
+    return bool(_get_raw(mass, CONF_STREAM_ENABLED, False))
 
 
 def resolve_player_stream_config(

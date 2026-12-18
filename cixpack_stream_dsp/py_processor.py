@@ -19,13 +19,14 @@ Exact sample-accurate parity with Rust ``processor.rs`` and ``params.rs``:
 from __future__ import annotations
 
 import math
+import threading
 from dataclasses import dataclass
 from typing import Self
 
 import numpy as np
 import numpy.typing as npt
-from numba import njit
 
+from ._jit import njit
 from .config import (
     CROSSOVER_DEFAULT_HZ,
     CROSSOVER_MAX_HZ,
@@ -87,7 +88,6 @@ _BAND_BASE_RELEASE_S = np.array([0.340, 0.250, 0.190, 0.150, 0.120, 0.095, 0.080
 _BAND_RMS_WINDOW_S = np.array([0.038, 0.026, 0.018, 0.013, 0.009, 0.007, 0.006], dtype=np.float64)
 _BAND_NG_REL_DB = np.array([0.0, 2.0, 2.0, 2.0, 0.0, -2.0, -6.0], dtype=np.float64)
 _BAND_PEAK_LIM_HEADROOM_DB = np.array([9.5, 9.5, 9.0, 9.0, 9.0, 9.5, 9.5], dtype=np.float64)
-_LIM_USE_RMS = np.array([1, 1, 1, 0, 0, 1, 1], dtype=np.int64)
 _LIM_CREST_K = np.array([2.0, 2.0, 2.4, 1.0, 1.0, 3.5, 3.5], dtype=np.float64)
 _STEREO_BASE_TARGET_RATIO = np.array([0.42, 0.52, 0.62, 0.70, 0.78], dtype=np.float64)
 _STEREO_BAND_TAU_S = np.array([0.220, 0.180, 0.150, 0.120, 0.100], dtype=np.float64)
@@ -112,7 +112,7 @@ _R128_RING_BLOCKS = 30
 # ============================================================================
 # Flat Parameter Array Layouts (exact mirror of params.rs DspParams)
 # ============================================================================
-# Float32 params (PF_LEN = 88):
+# Float32 params (PF_LEN = 87):
 PF_INPUT_GAIN_DB = 0
 PF_FINAL_DRIVE_DB = 1
 PF_RANGE_PCT = 2
@@ -185,7 +185,7 @@ PU_OUTPUT_TARGET_LOCK = 16
 PU_STEREO_PRESERVE_PAN = 17
 PU_LEN = 18
 
-# DerivedControls flat float64 scalars (DS_LEN = 49):
+# DerivedControls flat float64 scalars (DS_LEN = 53):
 DS_IN_GAIN_LIN = 0
 DS_OUT_GAIN_PRE_LIN = 1
 DS_OUT_GAIN_POST_LIN = 2
@@ -467,10 +467,8 @@ def _pwr_to_db(pwr: float) -> float:
     return 10.0 * math.log10(v)
 
 
-@njit(cache=True, inline="always", error_model="numpy")
 def _lin_to_db(lin: float) -> float:
-    v = max(1e-12, lin)
-    return 20.0 * math.log10(v)
+    return 20.0 * math.log10(max(1e-12, lin))
 
 
 @njit(cache=True, inline="always", error_model="numpy")
@@ -1001,14 +999,18 @@ def _refresh_tone_eq(
     changed = (
         (not math.isfinite(p0))
         or abs(deep_bass_db - p0) > 0.02
+        or (deep_bass_db == 0.0 and p0 != 0.0)
         or (not math.isfinite(p1))
         or abs(mid_bass_db - p1) > 0.02
+        or (mid_bass_db == 0.0 and p1 != 0.0)
         or (not math.isfinite(p2))
         or abs(bass_shape_pct - p2) > 0.02
         or (not math.isfinite(p3))
         or abs(presence_db - p3) > 0.02
+        or (presence_db == 0.0 and p3 != 0.0)
         or (not math.isfinite(p4))
         or abs(highs_db - p4) > 0.02
+        or (highs_db == 0.0 and p4 != 0.0)
     )
     if not changed:
         return
@@ -3123,6 +3125,7 @@ class StreamDspEngine:
     def __init__(self, sample_rate: int = 44100, config: StreamDspConfig | None = None) -> None:
         self.sample_rate = int(sample_rate)
         self.config = config if config is not None else StreamDspConfig()
+        self._lock = threading.Lock()
         self._closed = False
         self._fs = float(max(8000, min(192000, self.sample_rate)))
         self._ctrl_fs = self._fs / float(CTRL_DECIM)
@@ -3490,189 +3493,216 @@ class StreamDspEngine:
 
     def update_config(self, config: StreamDspConfig) -> None:
         """Smoothly apply updated DSP parameters mid-stream with zero clicks or resets."""
-        self.config = config
-        if self._closed:
-            return
-        raw_f, raw_u = _pack_raw_params(config)
-        if np.array_equal(raw_f, self._raw_tf) and np.array_equal(raw_u, self._raw_tu):
-            return
-        self._raw_tf[:] = raw_f
-        self._raw_tu[:] = raw_u
-        tf, tu = _sanitize_params(raw_f, raw_u)
-        if np.array_equal(tf, self._tf) and np.array_equal(tu, self._tu):
-            return
-        self._tf[:] = tf
-        self._tu[:] = tu
-        ef, eu = _effective_section_targets(tf, tu)
-        self._eff_tf[:] = ef
-        self._eff_tu[:] = eu
-        self._pi[PI_PARAMS_SETTLED] = 0
-        self._pi[PI_GAINS_SETTLED] = 0
+        with self._lock:
+            self.config = config
+            if self._closed:
+                return
+            raw_f, raw_u = _pack_raw_params(config)
+            if np.array_equal(raw_f, self._raw_tf) and np.array_equal(raw_u, self._raw_tu):
+                return
+            self._raw_tf[:] = raw_f
+            self._raw_tu[:] = raw_u
+            tf, tu = _sanitize_params(raw_f, raw_u)
+            if np.array_equal(tf, self._tf) and np.array_equal(tu, self._tu):
+                return
+            self._tf[:] = tf
+            self._tu[:] = tu
+            ef, eu = _effective_section_targets(tf, tu)
+            self._eff_tf[:] = ef
+            self._eff_tu[:] = eu
+            self._pi[PI_PARAMS_SETTLED] = 0
+            self._pi[PI_GAINS_SETTLED] = 0
 
     def reset(self) -> None:
         """Clear all filter, delay, AGC, and loudness states cleanly."""
-        if not self._closed:
-            self._reset_with_config(self.config)
+        with self._lock:
+            if not self._closed:
+                self._reset_with_config(self.config)
 
     def reset_loudness_meters(self) -> None:
         """Clear Integrated (I) and Loudness Range (LRA) histograms."""
-        if self._closed:
-            return
-        self._r128_int_counts.fill(0)
-        self._r128_int_pwr.fill(0.0)
-        self._r128_lra_counts.fill(0)
-        self._r128_lra_pwr.fill(0.0)
-        for s in range(2):
-            self._r128_i[s, R128I_INT_TOTAL_N] = 0
-            self._r128_i[s, R128I_INT_MAX_BIN] = 0
-            self._r128_i[s, R128I_LRA_TOTAL_N] = 0
-            self._r128_i[s, R128I_LRA_MAX_BIN] = 0
-            self._r128_f[s, R128F_INT_PWR] = 0.0
-            self._r128_f[s, R128F_LRA_PWR] = 0.0
-            self._r128_f[s, R128F_INT_LUFS] = -70.0
-            self._r128_f[s, R128F_LRA_LU] = 0.0
+        with self._lock:
+            if self._closed:
+                return
+            self._r128_int_counts.fill(0)
+            self._r128_int_pwr.fill(0.0)
+            self._r128_lra_counts.fill(0)
+            self._r128_lra_pwr.fill(0.0)
+            for s in range(2):
+                self._r128_i[s, R128I_INT_TOTAL_N] = 0
+                self._r128_i[s, R128I_INT_MAX_BIN] = 0
+                self._r128_i[s, R128I_LRA_TOTAL_N] = 0
+                self._r128_i[s, R128I_LRA_MAX_BIN] = 0
+                self._r128_f[s, R128F_INT_PWR] = 0.0
+                self._r128_f[s, R128F_LRA_PWR] = 0.0
+                self._r128_f[s, R128F_INT_LUFS] = -70.0
+                self._r128_f[s, R128F_LRA_LU] = 0.0
 
     def process_array(
         self, samples: npt.NDArray[np.float32], *, in_place: bool = False
     ) -> npt.NDArray[np.float32]:
-        """Process a float32 audio array of shape ``(frames, 2)`` (or ``(frames, 1)`` mono)."""
-        if self._closed:
-            raise RuntimeError("StreamDspEngine has been closed")
+        """Process a float32 audio array of shape ``(frames, channels)``.
+
+        Supports 1-channel (mono), 2-channel (stereo), and transparent passthrough for
+        3-to-8-channel surround layouts (up to 7.1) so multichannel streams are never
+        truncated or have their surround/LFE balance disrupted.
+        """
         arr = np.asarray(samples, dtype=np.float32)
         if arr.ndim == 1:
             arr = arr[:, None]
+        elif arr.ndim != 2:
+            raise ValueError(f"Expected 1D or 2D audio array, got shape {arr.shape}")
+
+        orig_channels = arr.shape[1]
+        if orig_channels < 1 or orig_channels > 8:
+            raise ValueError(
+                f"StreamDspEngine supports 1 to 8 channels (mono through 7.1), got {orig_channels}"
+            )
         if arr.shape[0] == 0:
             return arr.copy() if not in_place else arr
 
-        orig_channels = arr.shape[1]
+        # Transparent passthrough for 3..8ch surround (5.1/7.1) to preserve LFE & surround balance
+        if orig_channels > 2:
+            with self._lock:
+                if self._closed:
+                    raise RuntimeError("StreamDspEngine has been closed")
+            if in_place and arr.flags["C_CONTIGUOUS"] and arr.flags["WRITEABLE"]:
+                return arr
+            return np.ascontiguousarray(arr, dtype=np.float32).copy()
+
         if orig_channels == 1:
             stereo = np.ascontiguousarray(np.repeat(arr, 2, axis=1), dtype=np.float32)
-        elif orig_channels == 2:
-            if in_place and arr.flags["C_CONTIGUOUS"] and arr.dtype == np.float32:
-                stereo = arr
-            else:
-                stereo = np.ascontiguousarray(arr, dtype=np.float32).copy()
+        elif (
+            in_place
+            and arr.flags["C_CONTIGUOUS"]
+            and arr.flags["WRITEABLE"]
+            and arr.dtype == np.float32
+        ):
+            stereo = arr
         else:
-            stereo = np.ascontiguousarray(arr[:, :2], dtype=np.float32).copy()
+            stereo = np.ascontiguousarray(arr, dtype=np.float32).copy()
 
-        fn = self._final
-        process_stereo_f32_kernel(
-            stereo,
-            self._ps,
-            self._pi,
-            self._tu,
-            self._eff_tf,
-            self._eff_tu,
-            self._sm_f,
-            self._sm_u,
-            self._ds,
-            self._d_bands,
-            self._d_stereo_tgt,
-            self._final_ctrl,
-            self._sm_band_post_trim,
-            self._dry_delay,
-            self._p_biquads,
-            self._sub_hp_c,
-            self._phase_rot_z1,
-            self._phase_rot_c,
-            self._mono_bass_c,
-            self._mono_bass_side,
-            self._tr_c_lo,
-            self._tr_c_hi,
-            self._tr_bands,
-            self._agc_split_c,
-            self._agc_sc_hp_c,
-            self._agc_sc_sh_c,
-            self._last_eq_sig,
-            self._eq_coeffs,
-            self._eq_is_id,
-            self._bass_tu,
-            self._warmth_in_c,
-            self._warmth_hp_c,
-            self._warmth_lp_c,
-            self._wb1_sc_hp_c,
-            self._wb1_sc_sh_c,
-            self._last_xo_hz,
-            self._xo7_c,
-            self._bands,
-            self._band_half_sg_m1,
-            self._stereo_bands,
-            self._glue_sc_hp_c,
-            self._glue_sc_sh_c,
-            self._k_shelf_c,
-            self._k_rlb_a,
-            self._r128_biquads,
-            self._r128_f,
-            self._r128_i,
-            self._r128_blocks,
-            self._r128_int_counts,
-            self._r128_int_pwr,
-            self._r128_lra_counts,
-            self._r128_lra_pwr,
-            fn.f_scalars,
-            fn.f_ints,
-            fn.f_biquads,
-            fn.c4_lo,
-            fn.c4_mid,
-            fn.c4_hi,
-            fn.hb1_pairs,
-            fn.hb1_pairs2,
-            fn.hb2_pairs,
-            fn.hb2_pairs2,
-            fn.h_noop_wings,
-            fn.lm_fir_wings,
-            fn.hm_fir_wings,
-            fn.os4_up1_hist,
-            fn.os4_up2_hist,
-            fn.os4_d2_dly,
-            fn.os4_d2_conv,
-            fn.os4_d1_dly,
-            fn.os4_d1_conv,
-            fn.os4_idx,
-            fn.os4_win,
-            fn.os2_up_hist,
-            fn.os2_down_dly,
-            fn.os2_down_conv,
-            fn.os2_idx,
-            fn.tp_up1_hist,
-            fn.tp_up2_hist,
-            fn.tp_idx,
-            fn.dly_buf,
-            fn.dly_meta,
-            fn.lm_fir_hist,
-            fn.lm_fir_state,
-            fn.hm_fir_hist,
-            fn.hm_fir_state,
-            fn.lim_delay,
-            fn.lim_front,
-            fn.lim_back,
-            fn.lim_box1,
-            fn.lim_box2,
-            fn.lim_istate,
-            fn.lim_fstate,
-            fn.final_meta_delay,
-            fn.blk_s,
-            fn.blk_f,
-            fn.blk_flags,
-            self._blk_wet,
-            self._blk_dry,
-            self._blk_out,
-            self._blk_tr_l,
-            self._blk_tr_r,
-            self._blk_b_l,
-            self._blk_b_r,
-            self._blk_in_mom,
-            self._blk_falling,
-            self._blk_post_agc_wb,
-            self._blk_gains,
-            self._blk_post_aud,
-            self._coupled_scratch,
-            self._gate_scratch,
-        )
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("StreamDspEngine has been closed")
+            fn = self._final
+            process_stereo_f32_kernel(
+                stereo,
+                self._ps,
+                self._pi,
+                self._tu,
+                self._eff_tf,
+                self._eff_tu,
+                self._sm_f,
+                self._sm_u,
+                self._ds,
+                self._d_bands,
+                self._d_stereo_tgt,
+                self._final_ctrl,
+                self._sm_band_post_trim,
+                self._dry_delay,
+                self._p_biquads,
+                self._sub_hp_c,
+                self._phase_rot_z1,
+                self._phase_rot_c,
+                self._mono_bass_c,
+                self._mono_bass_side,
+                self._tr_c_lo,
+                self._tr_c_hi,
+                self._tr_bands,
+                self._agc_split_c,
+                self._agc_sc_hp_c,
+                self._agc_sc_sh_c,
+                self._last_eq_sig,
+                self._eq_coeffs,
+                self._eq_is_id,
+                self._bass_tu,
+                self._warmth_in_c,
+                self._warmth_hp_c,
+                self._warmth_lp_c,
+                self._wb1_sc_hp_c,
+                self._wb1_sc_sh_c,
+                self._last_xo_hz,
+                self._xo7_c,
+                self._bands,
+                self._band_half_sg_m1,
+                self._stereo_bands,
+                self._glue_sc_hp_c,
+                self._glue_sc_sh_c,
+                self._k_shelf_c,
+                self._k_rlb_a,
+                self._r128_biquads,
+                self._r128_f,
+                self._r128_i,
+                self._r128_blocks,
+                self._r128_int_counts,
+                self._r128_int_pwr,
+                self._r128_lra_counts,
+                self._r128_lra_pwr,
+                fn.f_scalars,
+                fn.f_ints,
+                fn.f_biquads,
+                fn.c4_lo,
+                fn.c4_mid,
+                fn.c4_hi,
+                fn.hb1_pairs,
+                fn.hb1_pairs2,
+                fn.hb2_pairs,
+                fn.hb2_pairs2,
+                fn.h_noop_wings,
+                fn.lm_fir_wings,
+                fn.hm_fir_wings,
+                fn.os4_up1_hist,
+                fn.os4_up2_hist,
+                fn.os4_d2_dly,
+                fn.os4_d2_conv,
+                fn.os4_d1_dly,
+                fn.os4_d1_conv,
+                fn.os4_idx,
+                fn.os4_win,
+                fn.os2_up_hist,
+                fn.os2_down_dly,
+                fn.os2_down_conv,
+                fn.os2_idx,
+                fn.tp_up1_hist,
+                fn.tp_up2_hist,
+                fn.tp_idx,
+                fn.dly_buf,
+                fn.dly_meta,
+                fn.lm_fir_hist,
+                fn.lm_fir_state,
+                fn.hm_fir_hist,
+                fn.hm_fir_state,
+                fn.lim_delay,
+                fn.lim_front,
+                fn.lim_back,
+                fn.lim_box1,
+                fn.lim_box2,
+                fn.lim_istate,
+                fn.lim_fstate,
+                fn.final_meta_delay,
+                fn.blk_s,
+                fn.blk_f,
+                fn.blk_flags,
+                self._blk_wet,
+                self._blk_dry,
+                self._blk_out,
+                self._blk_tr_l,
+                self._blk_tr_r,
+                self._blk_b_l,
+                self._blk_b_r,
+                self._blk_in_mom,
+                self._blk_falling,
+                self._blk_post_agc_wb,
+                self._blk_gains,
+                self._blk_post_aud,
+                self._coupled_scratch,
+                self._gate_scratch,
+            )
 
         if orig_channels == 1:
             mono = (0.5 * (stereo[:, 0:1] + stereo[:, 1:2])).astype(np.float32, copy=False)
-            if in_place and arr.shape[1] == 1:
+            if in_place and arr.shape[1] == 1 and arr.flags["WRITEABLE"]:
                 arr[:] = mono
                 return arr
             return mono
@@ -3680,13 +3710,28 @@ class StreamDspEngine:
 
     def process_pcm_bytes(self, data: bytes, pcm_format: str = "f32le", channels: int = 2) -> bytes:
         """Process a chunk of raw interleaved PCM bytes and return processed bytes."""
+        if channels < 1 or channels > 8:
+            raise ValueError(
+                f"StreamDspEngine supports 1 to 8 channels (mono through 7.1), got {channels}"
+            )
         if not data:
-            return data
+            return b""
         fmt = pcm_format.lower()
+        # Transparent passthrough for 3..8ch surround (5.1/7.1) preserving exact frame alignment
+        if channels > 2:
+            with self._lock:
+                if self._closed:
+                    raise RuntimeError("StreamDspEngine has been closed")
+            from .pcm import bytes_per_sample
+
+            fb = bytes_per_sample(fmt) * channels
+            usable = (len(data) // fb) * fb
+            return data[:usable]
+
         if fmt in ("f32le", "pcm_f32le") and channels == 2:
             frames = len(data) // 8
             if frames == 0:
-                return data
+                return b""
             arr = np.frombuffer(data[: frames * 8], dtype="<f4").copy().reshape(frames, 2)
             self.process_array(arr, in_place=True)
             return arr.tobytes()
@@ -3697,37 +3742,39 @@ class StreamDspEngine:
 
     def metrics(self) -> DspMetricsSnapshot:
         """Snapshot live DSP telemetry."""
-        if self._closed:
-            raise RuntimeError("StreamDspEngine has been closed")
-        ps = self._ps
-        fs_arr = self._final.f_scalars
-        tp_lin = (
-            float(fs_arr[FS_LAST_TP_LIN])
-            * float(ps[PS_SMOOTH_OUT_POST])
-            * float(ps[PS_OUT_AUTO_POST_LIN])
-            * float(ps[PS_TL_POST_LIN])
-        )
-        return DspMetricsSnapshot(
-            input_rms_db=float(_lin_to_db(math.sqrt(max(0.0, float(ps[PS_METER_IN_RMS_SQ]))))),
-            output_rms_db=float(_lin_to_db(math.sqrt(max(0.0, float(ps[PS_METER_OUT_RMS_SQ]))))),
-            output_true_peak_dbtp=float(_lin_to_db(tp_lin)),
-            agc_gain_db=float(ps[PS_AGC_GAIN_DB]),
-            band_gain_db=tuple(float(self._bands[i, BS_COMP_DB]) for i in range(NUM_BANDS)),
-            final_limiter_gr_db=float(_lin_to_db(max(1e-6, float(fs_arr[FS_LAST_GR_LIN])))),
-            clip_activity_pct=float(fs_arr[FS_CLIP_WIN]),
-            glue_gr_db=float(ps[PS_GLUE_GAIN_DB]),
-            stereo_band_gain_db=tuple(
-                float(_lin_to_db(float(self._stereo_bands[i, SB_SIDE_GAIN])))
-                for i in range(NUM_STEREO_BANDS)
-            ),
-            wb1_gr_db=float(ps[PS_WB1_GAIN_DB]),
-            agc_bass_gain_db=float(ps[PS_AGC_BASS_GAIN_DB]),
-            transient_boost_db=float(ps[PS_TR_PEAK_BOOST_DB]),
-        )
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("StreamDspEngine has been closed")
+            ps = self._ps
+            fs_arr = self._final.f_scalars
+            tp_lin = (
+                float(fs_arr[FS_LAST_TP_LIN])
+                * float(ps[PS_SMOOTH_OUT_POST])
+                * float(ps[PS_OUT_AUTO_POST_LIN])
+                * float(ps[PS_TL_POST_LIN])
+            )
+            return DspMetricsSnapshot(
+                input_rms_db=float(_lin_to_db(math.sqrt(max(0.0, float(ps[PS_METER_IN_RMS_SQ]))))),
+                output_rms_db=float(_lin_to_db(math.sqrt(max(0.0, float(ps[PS_METER_OUT_RMS_SQ]))))),
+                output_true_peak_dbtp=float(_lin_to_db(tp_lin)),
+                agc_gain_db=float(ps[PS_AGC_GAIN_DB]),
+                band_gain_db=tuple(float(self._bands[i, BS_COMP_DB]) for i in range(NUM_BANDS)),
+                final_limiter_gr_db=float(_lin_to_db(max(1e-6, float(fs_arr[FS_LAST_GR_LIN])))),
+                clip_activity_pct=float(fs_arr[FS_CLIP_WIN]),
+                glue_gr_db=float(ps[PS_GLUE_GAIN_DB]),
+                stereo_band_gain_db=tuple(
+                    float(_lin_to_db(float(self._stereo_bands[i, SB_SIDE_GAIN])))
+                    for i in range(NUM_STEREO_BANDS)
+                ),
+                wb1_gr_db=float(ps[PS_WB1_GAIN_DB]),
+                agc_bass_gain_db=float(ps[PS_AGC_BASS_GAIN_DB]),
+                transient_boost_db=float(ps[PS_TR_PEAK_BOOST_DB]),
+            )
 
     def close(self) -> None:
-        """Mark engine closed."""
-        self._closed = True
+        """Mark engine closed safely (waits if an active worker call is in flight)."""
+        with self._lock:
+            self._closed = True
 
     def __enter__(self) -> Self:
         return self
@@ -3737,19 +3784,25 @@ class StreamDspEngine:
 
 
 _JIT_WARMED = False
+_JIT_WARMUP_LOCK = threading.Lock()
 
 
 def warmup_jit(sample_rate: int = 48000) -> None:
     """Pre-compile or load cached Numba DSP kernels once before real-time playback.
 
-    Safe to call from a background worker thread on application startup. Subsequent calls
-    return immediately.
+    Thread-safe: concurrent calls serialize on ``_JIT_WARMUP_LOCK`` so Numba's lazy
+    compiler is never entered from two threads simultaneously.
     """
     global _JIT_WARMED
     if _JIT_WARMED:
         return
-    eng = StreamDspEngine(sample_rate=sample_rate, config=StreamDspConfig.from_preset("studio_punch"))
-    buf = np.zeros((64, 2), dtype=np.float32)
-    eng.process_array(buf, in_place=True)
-    eng.close()
-    _JIT_WARMED = True
+    with _JIT_WARMUP_LOCK:
+        if _JIT_WARMED:
+            return
+        eng = StreamDspEngine(
+            sample_rate=sample_rate, config=StreamDspConfig.from_preset("studio_punch")
+        )
+        buf = np.zeros((64, 2), dtype=np.float32)
+        eng.process_array(buf, in_place=True)
+        eng.close()
+        _JIT_WARMED = True

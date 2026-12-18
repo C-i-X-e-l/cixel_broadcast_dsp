@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 
 import pytest
-
 from cixpack_stream_dsp.config import DEFAULT_PRESET, PRESETS, StreamDspConfig
 from cixpack_stream_dsp.presets import (
     PRESET_CURRENT,
@@ -175,4 +174,22 @@ def test_desktop_stream_processor_json_import_roundtrip() -> None:
     assert reparsed.stereo_width_pct == pytest.approx(92.0)
     assert reparsed.agc_target_db == pytest.approx(-19.5)
     assert reparsed.crossover_freqs_hz == pytest.approx([55.0, 145.0, 380.0, 1150.0, 3400.0, 8800.0])
+
+
+@pytest.mark.parametrize(
+    "bad_slug",
+    ["../settings", "..\\settings", "../../etc/passwd", "/etc/passwd", "sub/preset", "a..b", "bad slug!"],
+)
+def test_preset_slug_rejects_path_traversal(tmp_path: Path, bad_slug: str) -> None:
+    """Path traversal and non-slug strings must never read or delete files outside presets_dir."""
+    parent_secret = tmp_path / "settings.json"
+    parent_secret.write_text('{"secret": true}\n', encoding="utf-8")
+    pdir = tmp_path / "presets"
+    ensure_default_presets(pdir)
+
+    assert load_preset_by_slug(bad_slug, pdir) is None
+    with pytest.raises(ValueError):
+        delete_preset_file(bad_slug, pdir)
+    assert parent_secret.is_file()
+
 

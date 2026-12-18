@@ -7,6 +7,21 @@ import numpy as np
 # Process 24-bit PCM in L2-cache-friendly chunks to avoid large peak allocations
 _S24_CHUNK_SAMPLES = 65536
 
+SUPPORTED_PCM_FORMATS: frozenset[str] = frozenset(
+    {
+        "f32le",
+        "pcm_f32le",
+        "s16le",
+        "pcm_s16le",
+        "s24le",
+        "pcm_s24le",
+        "s32le",
+        "pcm_s32le",
+        "u8",
+        "pcm_u8",
+    }
+)
+
 
 def bytes_per_sample(pcm_format: str) -> int:
     """Return byte width per channel sample for ``pcm_format``."""
@@ -24,6 +39,8 @@ def bytes_per_sample(pcm_format: str) -> int:
 
 def decode_pcm(data: bytes, pcm_format: str, channels: int = 2) -> np.ndarray:
     """Decode raw interleaved PCM bytes into a contiguous float32 array of shape ``(frames, channels)``."""
+    if channels < 1:
+        raise ValueError(f"channels must be >= 1, got {channels}")
     fmt = pcm_format.lower()
     if not data:
         return np.zeros((0, channels), dtype=np.float32)
@@ -84,6 +101,8 @@ def encode_pcm(samples: np.ndarray, pcm_format: str) -> bytes:
     if fmt in ("f32le", "pcm_f32le"):
         return flat.astype("<f4", copy=False).tobytes()
     clipped = np.clip(flat, np.float32(-1.0), np.float32(1.0))
+    if not np.isfinite(clipped).all():
+        np.nan_to_num(clipped, copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
     if fmt in ("s16le", "pcm_s16le"):
         clipped *= np.float32(32767.0)
         np.rint(clipped, out=clipped)

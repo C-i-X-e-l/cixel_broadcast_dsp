@@ -103,8 +103,7 @@ def _estimate_true_peak_4x(samples: np.ndarray) -> float:
             # Trim tiny circular edge effects except on single-block clips
             pad = 64 if m > 256 else 0
             seg_peak = float(np.max(np.abs(up[pad : m * 4 - pad]))) if m * 4 > 2 * pad else float(np.max(np.abs(up)))
-            if seg_peak > peak:
-                peak = seg_peak
+            peak = max(peak, seg_peak)
     return peak
 
 

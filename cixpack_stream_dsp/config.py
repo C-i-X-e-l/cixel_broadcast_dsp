@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -418,15 +419,19 @@ PRESETS: dict[str, dict[str, Any]] = {
 }
 
 
-def _clamp(val: float, lo: float, hi: float) -> float:
-    return max(lo, min(hi, float(val)))
+def _clamp(val: float, lo: float, hi: float, default: float | None = None) -> float:
+    f = float(val)
+    if math.isnan(f):
+        fallback = default if default is not None else max(lo, min(hi, 0.0))
+        return max(lo, min(hi, fallback))
+    return max(lo, min(hi, f))
 
 
 def _clamp_list(vals: Any, length: int, default: float, lo: float, hi: float) -> list[float]:
     arr = list(vals) if isinstance(vals, (list, tuple)) else []
     while len(arr) < length:
         arr.append(default)
-    return [_clamp(v, lo, hi) for v in arr[:length]]
+    return [_clamp(v, lo, hi, default) for v in arr[:length]]
 
 
 def sanitize_crossovers(freqs: Any) -> list[float]:
@@ -435,7 +440,7 @@ def sanitize_crossovers(freqs: Any) -> list[float]:
     out: list[float] = []
     for i in range(NUM_CROSSOVERS):
         val = float(raw[i]) if i < len(raw) else CROSSOVER_DEFAULT_HZ[i]
-        out.append(_clamp(val, CROSSOVER_MIN_HZ[i], CROSSOVER_MAX_HZ[i]))
+        out.append(_clamp(val, CROSSOVER_MIN_HZ[i], CROSSOVER_MAX_HZ[i], CROSSOVER_DEFAULT_HZ[i]))
     for i in range(1, NUM_CROSSOVERS):
         min_sep = out[i - 1] * CROSSOVER_MIN_RATIO
         if out[i] < min_sep:
@@ -553,56 +558,56 @@ class StreamDspConfig:
         self.final_limiter_enabled = bool(self.final_limiter_enabled)
         self.stereo_preserve_pan_enabled = bool(self.stereo_preserve_pan_enabled)
 
-        self.input_gain_db = _clamp(self.input_gain_db, -12.0, 12.0)
-        self.final_drive_db = _clamp(self.final_drive_db, -6.0, 6.0)
-        self.range_pct = _clamp(self.range_pct, 0.0, 100.0)
-        self.power_pct = _clamp(self.power_pct, 0.0, 100.0)
-        self.speed_pct = _clamp(self.speed_pct, 0.0, 100.0)
-        self.deep_bass_db = _clamp(self.deep_bass_db, -6.0, 9.0)
-        self.mid_bass_db = _clamp(self.mid_bass_db, -6.0, 9.0)
-        self.presence_db = _clamp(self.presence_db, -6.0, 6.0)
-        self.highs_db = _clamp(self.highs_db, -6.0, 6.0)
-        self.bass_shape_pct = _clamp(self.bass_shape_pct, 0.0, 100.0)
-        self.bass_mono_freq_hz = _clamp(self.bass_mono_freq_hz, 40.0, 300.0)
-        self.stereo_width_pct = _clamp(self.stereo_width_pct, 0.0, 200.0)
-        self.output_ceiling_dbtp = _clamp(self.output_ceiling_dbtp, -6.0, -0.1)
+        self.input_gain_db = _clamp(self.input_gain_db, -12.0, 12.0, 0.0)
+        self.final_drive_db = _clamp(self.final_drive_db, -6.0, 6.0, 1.5)
+        self.range_pct = _clamp(self.range_pct, 0.0, 100.0, 58.0)
+        self.power_pct = _clamp(self.power_pct, 0.0, 100.0, 60.0)
+        self.speed_pct = _clamp(self.speed_pct, 0.0, 100.0, 42.0)
+        self.deep_bass_db = _clamp(self.deep_bass_db, -6.0, 9.0, 2.2)
+        self.mid_bass_db = _clamp(self.mid_bass_db, -6.0, 9.0, 1.3)
+        self.presence_db = _clamp(self.presence_db, -6.0, 6.0, 0.5)
+        self.highs_db = _clamp(self.highs_db, -6.0, 6.0, 0.5)
+        self.bass_shape_pct = _clamp(self.bass_shape_pct, 0.0, 100.0, 46.0)
+        self.bass_mono_freq_hz = _clamp(self.bass_mono_freq_hz, 40.0, 300.0, 140.0)
+        self.stereo_width_pct = _clamp(self.stereo_width_pct, 0.0, 200.0, 92.0)
+        self.output_ceiling_dbtp = _clamp(self.output_ceiling_dbtp, -6.0, -0.1, -1.0)
 
-        self.agc_target_db = _clamp(self.agc_target_db, -26.0, -8.0)
-        self.agc_freeze_db = _clamp(self.agc_freeze_db, -60.0, -25.0)
-        self.agc_gate_slow_db = _clamp(self.agc_gate_slow_db, -50.0, -15.0)
+        self.agc_target_db = _clamp(self.agc_target_db, -26.0, -8.0, -20.0)
+        self.agc_freeze_db = _clamp(self.agc_freeze_db, -60.0, -25.0, -42.0)
+        self.agc_gate_slow_db = _clamp(self.agc_gate_slow_db, -50.0, -15.0, -30.0)
         if self.agc_gate_slow_db < self.agc_freeze_db + 2.0:
             self.agc_gate_slow_db = min(-15.0, self.agc_freeze_db + 2.0)
-        self.agc_gate_persist_ms = _clamp(self.agc_gate_persist_ms, 50.0, 1500.0)
-        self.agc_max_range_db = _clamp(self.agc_max_range_db, 0.0, 24.0)
-        self.agc_speed_pct = _clamp(self.agc_speed_pct, 0.0, 100.0)
-        self.agc_sidechain_hpf_hz = _clamp(self.agc_sidechain_hpf_hz, 20.0, 300.0)
+        self.agc_gate_persist_ms = _clamp(self.agc_gate_persist_ms, 50.0, 1500.0, 450.0)
+        self.agc_max_range_db = _clamp(self.agc_max_range_db, 0.0, 24.0, 12.0)
+        self.agc_speed_pct = _clamp(self.agc_speed_pct, 0.0, 100.0, 30.0)
+        self.agc_sidechain_hpf_hz = _clamp(self.agc_sidechain_hpf_hz, 20.0, 300.0, 120.0)
 
-        self.band_coupling_pct = _clamp(self.band_coupling_pct, 0.0, 100.0)
-        self.progressive_release_pct = _clamp(self.progressive_release_pct, 0.0, 100.0)
-        self.glue_density_pct = _clamp(self.glue_density_pct, 0.0, 100.0)
-        self.noise_gate_depth_db = _clamp(self.noise_gate_depth_db, 0.0, 24.0)
-        self.kick_punch_pct = _clamp(self.kick_punch_pct, 0.0, 100.0)
-        self.bass_impact_pct = _clamp(self.bass_impact_pct, 0.0, 100.0)
-        self.bass_punch_pct = _clamp(self.bass_punch_pct, 0.0, 100.0)
-        self.bass_warmth_pct = _clamp(self.bass_warmth_pct, 0.0, 100.0)
+        self.band_coupling_pct = _clamp(self.band_coupling_pct, 0.0, 100.0, 68.0)
+        self.progressive_release_pct = _clamp(self.progressive_release_pct, 0.0, 100.0, 80.0)
+        self.glue_density_pct = _clamp(self.glue_density_pct, 0.0, 100.0, 34.0)
+        self.noise_gate_depth_db = _clamp(self.noise_gate_depth_db, 0.0, 24.0, 9.0)
+        self.kick_punch_pct = _clamp(self.kick_punch_pct, 0.0, 100.0, 40.0)
+        self.bass_impact_pct = _clamp(self.bass_impact_pct, 0.0, 100.0, 28.0)
+        self.bass_punch_pct = _clamp(self.bass_punch_pct, 0.0, 100.0, 0.0)
+        self.bass_warmth_pct = _clamp(self.bass_warmth_pct, 0.0, 100.0, 22.0)
 
         self.stereo_band_trim_pct = _clamp_list(self.stereo_band_trim_pct, NUM_STEREO_ZONES, 0.0, -50.0, 50.0)
-        self.stereo_max_boost_db = _clamp(self.stereo_max_boost_db, 0.0, 12.0)
-        self.stereo_max_atten_db = _clamp(self.stereo_max_atten_db, 0.0, 12.0)
+        self.stereo_max_boost_db = _clamp(self.stereo_max_boost_db, 0.0, 12.0, 5.0)
+        self.stereo_max_atten_db = _clamp(self.stereo_max_atten_db, 0.0, 12.0, 6.0)
 
-        self.hf_limit_db = _clamp(self.hf_limit_db, 0.0, 12.0)
-        self.deharsh_speed_pct = _clamp(self.deharsh_speed_pct, 0.0, 100.0)
-        self.bass_clip_pct = _clamp(self.bass_clip_pct, 0.0, 100.0)
-        self.clip_vs_limit_pct = _clamp(self.clip_vs_limit_pct, 0.0, 100.0)
-        self.clipper_softness_pct = _clamp(self.clipper_softness_pct, 0.0, 100.0)
-        self.final_treble_db = _clamp(self.final_treble_db, -6.0, 6.0)
-        self.output_gain_db = _clamp(self.output_gain_db, -12.0, 12.0)
-        self.output_lufs_target_db = _clamp(self.output_lufs_target_db, -24.0, -6.0)
+        self.hf_limit_db = _clamp(self.hf_limit_db, 0.0, 12.0, 3.5)
+        self.deharsh_speed_pct = _clamp(self.deharsh_speed_pct, 0.0, 100.0, 50.0)
+        self.bass_clip_pct = _clamp(self.bass_clip_pct, 0.0, 100.0, 42.0)
+        self.clip_vs_limit_pct = _clamp(self.clip_vs_limit_pct, 0.0, 100.0, 40.0)
+        self.clipper_softness_pct = _clamp(self.clipper_softness_pct, 0.0, 100.0, 52.0)
+        self.final_treble_db = _clamp(self.final_treble_db, -6.0, 6.0, -0.3)
+        self.output_gain_db = _clamp(self.output_gain_db, -12.0, 12.0, 0.0)
+        self.output_lufs_target_db = _clamp(self.output_lufs_target_db, -24.0, -6.0, -14.0)
 
-        self.transient_restore_pct = _clamp(self.transient_restore_pct, 0.0, 100.0)
-        self.agc_bass_coupling_pct = _clamp(self.agc_bass_coupling_pct, 0.0, 100.0)
-        self.wb1_density_pct = _clamp(self.wb1_density_pct, 0.0, 100.0)
-        self.noise_gate_thresh_db = _clamp(self.noise_gate_thresh_db, -90.0, -45.0)
+        self.transient_restore_pct = _clamp(self.transient_restore_pct, 0.0, 100.0, 20.0)
+        self.agc_bass_coupling_pct = _clamp(self.agc_bass_coupling_pct, 0.0, 100.0, 65.0)
+        self.wb1_density_pct = _clamp(self.wb1_density_pct, 0.0, 100.0, 32.0)
+        self.noise_gate_thresh_db = _clamp(self.noise_gate_thresh_db, -90.0, -45.0, -74.0)
 
         self.crossover_freqs_hz = sanitize_crossovers(self.crossover_freqs_hz)
         self.band_trim_db = _clamp_list(self.band_trim_db, NUM_BANDS, 0.0, -12.0, 12.0)

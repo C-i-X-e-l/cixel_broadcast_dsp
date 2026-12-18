@@ -15,7 +15,8 @@ import math
 
 import numpy as np
 import numpy.typing as npt
-from numba import njit
+
+from ._jit import njit
 
 NUM_BANDS = 7
 CROSSOVER_FREQS_HZ: tuple[float, ...] = (60.0, 150.0, 400.0, 1200.0, 3500.0, 9000.0)
@@ -524,97 +525,6 @@ def tick_sidechain_weight(
     s1l, s1r = tick_hp2(st, base, xl, xr, hp_b0, hp_a1, hp_a2)
     s2l, s2r = tick_hp2(st, base + 1, s1l, s1r, hp_b0, hp_a1, hp_a2)
     return tick_biquad(st, base + 2, s2l, s2r, sh_b0, sh_b1, sh_b2, sh_a1, sh_a2)
-
-
-@njit(cache=True, error_model="numpy")
-def tick_crossover_3band(
-    st: npt.NDArray[np.float64],
-    c_lo: npt.NDArray[np.float64],
-    c_hi: npt.NDArray[np.float64],
-    xl: float,
-    xr: float,
-) -> tuple[float, float, float, float, float, float]:
-    """Phase-aligned 3-band LR4 crossover (7 state slots: 0..2 split_lo, 3 low_ap_hi, 4..6 split_hi)."""
-    lol, lor, upl, upr = tick_lr4_split(st, 0, xl, xr, c_lo[0], c_lo[1], c_lo[2])
-    b0l, b0r = tick_ap2(st, 3, lol, lor, c_hi[1], c_hi[2])
-    b1l, b1r, b2l, b2r = tick_lr4_split(st, 4, upl, upr, c_hi[0], c_hi[1], c_hi[2])
-    return b0l, b0r, b1l, b1r, b2l, b2r
-
-
-@njit(cache=True, error_model="numpy")
-def tick_crossover_4band(
-    st: npt.NDArray[np.float64],
-    c_lo: npt.NDArray[np.float64],
-    c_mid: npt.NDArray[np.float64],
-    c_hi: npt.NDArray[np.float64],
-    xl: float,
-    xr: float,
-) -> tuple[float, float, float, float, float, float, float, float]:
-    """Phase-aligned 4-band LR4 crossover (11 state slots: 0..2 mid, 3 lo_ap, 4 hi_ap, 5..7 lo, 8..10 hi)."""
-    lhl, lhr, hhl, hhr = tick_lr4_split(st, 0, xl, xr, c_mid[0], c_mid[1], c_mid[2])
-    lal, lar = tick_ap2(st, 3, lhl, lhr, c_hi[1], c_hi[2])
-    hal, har = tick_ap2(st, 4, hhl, hhr, c_lo[1], c_lo[2])
-    b0l, b0r, b1l, b1r = tick_lr4_split(st, 5, lal, lar, c_lo[0], c_lo[1], c_lo[2])
-    b2l, b2r, b3l, b3r = tick_lr4_split(st, 8, hal, har, c_hi[0], c_hi[1], c_hi[2])
-    return b0l, b0r, b1l, b1r, b2l, b2r, b3l, b3r
-
-
-@njit(cache=True, error_model="numpy")
-def tick_crossover_7band(
-    st: npt.NDArray[np.float64],
-    c6: npt.NDArray[np.float64],
-    xl: float,
-    xr: float,
-    out_l: npt.NDArray[np.float64],
-    out_r: npt.NDArray[np.float64],
-) -> None:
-    """Phase-aligned 7-band LR4 binary-tree crossover (26 state slots, exact parity with biquad.rs).
-
-    Slot map:
-      0..2   split_f3 (root)
-      3      low_ap_f4
-      4      low_ap_f5
-      5      high_ap_f1
-      6      high_ap_f0
-      7      high_ap_f2
-      8..10  split_f1
-      11     sub_ap_f2
-      12     lowmid_ap_f0
-      13..15 split_f0
-      16..18 split_f2
-      19..21 split_f4
-      22     band4_ap_f5
-      23..25 split_f5
-    """
-    low_gl, low_gr, high_gl, high_gr = tick_lr4_split(st, 0, xl, xr, c6[3, 0], c6[3, 1], c6[3, 2])
-
-    low_al, low_ar = tick_ap2(st, 3, low_gl, low_gr, c6[4, 1], c6[4, 2])
-    high_al, high_ar = tick_ap2(st, 5, high_gl, high_gr, c6[1, 1], c6[1, 2])
-
-    low_al, low_ar = tick_ap2(st, 4, low_al, low_ar, c6[5, 1], c6[5, 2])
-    high_al, high_ar = tick_ap2(st, 6, high_al, high_ar, c6[0, 1], c6[0, 2])
-
-    sub_ll, sub_lr, lm_l, lm_r = tick_lr4_split(
-        st, 8, low_al, low_ar, c6[1, 0], c6[1, 1], c6[1, 2]
-    )
-    high_al, high_ar = tick_ap2(st, 7, high_al, high_ar, c6[2, 1], c6[2, 2])
-
-    sub_al, sub_ar = tick_ap2(st, 11, sub_ll, sub_lr, c6[2, 1], c6[2, 2])
-    lm_al, lm_ar = tick_ap2(st, 12, lm_l, lm_r, c6[0, 1], c6[0, 2])
-    b4_rl, b4_rr, top_l, top_r = tick_lr4_split(
-        st, 19, high_al, high_ar, c6[4, 0], c6[4, 1], c6[4, 2]
-    )
-
-    out_l[0], out_r[0], out_l[1], out_r[1] = tick_lr4_split(
-        st, 13, sub_al, sub_ar, c6[0, 0], c6[0, 1], c6[0, 2]
-    )
-    out_l[2], out_r[2], out_l[3], out_r[3] = tick_lr4_split(
-        st, 16, lm_al, lm_ar, c6[2, 0], c6[2, 1], c6[2, 2]
-    )
-    out_l[4], out_r[4] = tick_ap2(st, 22, b4_rl, b4_rr, c6[5, 1], c6[5, 2])
-    out_l[5], out_r[5], out_l[6], out_r[6] = tick_lr4_split(
-        st, 23, top_l, top_r, c6[5, 0], c6[5, 1], c6[5, 2]
-    )
 
 
 @njit(cache=True, error_model="numpy", fastmath={"contract", "nsz"})

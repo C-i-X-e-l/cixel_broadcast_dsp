@@ -10,7 +10,6 @@ from typing import Any
 
 import numpy as np
 import pytest
-
 from cixpack_stream_dsp.config import DEFAULT_PRESET
 from cixpack_stream_dsp.ma_adapter import wrap_stream_dsp_stream
 from cixpack_stream_dsp.ma_config import (
@@ -545,3 +544,139 @@ def test_patchers_are_idempotent_on_minimal_fixtures() -> None:
     assert patch_translations_source(en_once) == en_once
     assert "common.config_categories.stream_dsp" in en_once
     assert len(TRANSLATION_ENTRIES) >= 60
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channels", [6, 8])
+async def test_stream_wrapper_passes_through_5_1_and_7_1_surround_untouched(channels: int) -> None:
+    """5.1 (6ch) and 7.1 (8ch) surround streams pass through bit-identically even when DSP is ON."""
+    mass = _make_mass()
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_ENABLED, True)
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_PRESET, "modern_radio")
+
+    rng = np.random.default_rng(42 + channels)
+    src = (0.2 * rng.standard_normal((1024, channels))).astype(np.float32)
+    raw = encode_pcm(src, "f32le")
+    fmt = _FakeAudioFormat(sample_rate=48000, bit_depth=32, channels=channels)
+
+    async def source():
+        yield raw[: len(raw) // 2]
+        yield raw[len(raw) // 2 :]
+
+    out = bytearray()
+    async for chunk in wrap_stream_dsp_stream(mass, "player_surround", source(), fmt):
+        out.extend(chunk)
+    assert bytes(out) == raw
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content_type_val,bit_depth", [("pcm_s16be", 16), ("pcm_f64le", 64), ("flac", 16)])
+@pytest.mark.parametrize("dsp_enabled", [False, True])
+async def test_stream_wrapper_passes_through_unsupported_formats_safely(
+    content_type_val: str, bit_depth: int, dsp_enabled: bool
+) -> None:
+    """Unsupported formats (s16be, f64le, encoded) must pass through untouched, never static or crash."""
+    mass = _make_mass()
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_ENABLED, dsp_enabled)
+
+    payload = bytes(range(256)) * 16
+    fmt = _FakeAudioFormat(
+        sample_rate=48000,
+        bit_depth=bit_depth,
+        channels=2,
+        content_type=SimpleNamespace(value=content_type_val),
+    )
+
+    async def source():
+        yield payload
+
+    out = bytearray()
+    async for chunk in wrap_stream_dsp_stream(mass, "player_fmt", source(), fmt):
+        out.extend(chunk)
+    assert bytes(out) == payload
+
+
+@pytest.mark.asyncio
+async def test_stream_wrapper_midstream_off_to_on_has_zero_dropout_on_cosine_peak(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Toggling OFF -> ON mid-stream at a non-zero waveform crest produces zero silence dropout and zero click."""
+    monkeypatch.setenv(ENV_PRESETS_DIR, str(tmp_path / "presets"))
+    mass = _make_mass()
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_ENABLED, False)
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_PRESET, "studio_punch")
+
+    sr = 48000
+    t = np.arange(sr * 2, dtype=np.float64) / sr
+    # Cosine starts chunk 2 right at a non-zero peak (+0.18), exposing any zero-filled dropout immediately
+    tone = (0.18 * np.cos(2.0 * math.pi * 400.0 * t)).astype(np.float32)
+    stereo = np.stack([tone, tone], axis=1)
+    c1 = encode_pcm(stereo[:sr], "f32le")
+    c2 = encode_pcm(stereo[sr:], "f32le")
+
+    async def source():
+        yield c1
+        mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_ENABLED, True)
+        yield c2
+
+    out_chunks: list[bytes] = []
+    async for chunk in wrap_stream_dsp_stream(
+        mass, "player_cos", source(), _FakeAudioFormat(sample_rate=sr)
+    ):
+        out_chunks.append(chunk)
+
+    assert len(out_chunks) == 2
+    a1 = decode_pcm(out_chunks[0], "f32le", channels=2)
+    a2 = decode_pcm(out_chunks[1], "f32le", channels=2)
+    # Boundary transition must stay right at the cosine crest (+0.18), NOT drop to 0.0!
+    assert float(a2[0, 0]) > 0.16
+    assert float(np.max(np.abs(a2[0] - a1[-1]))) < 0.02
+    # First 512 samples must contain no zero-filled silence dropout window
+    assert float(np.sqrt(np.mean(a2[:64] ** 2))) > 0.10
+    for off in range(0, 512, 64):
+        assert float(np.sqrt(np.mean(a2[off : off + 64] ** 2))) > 0.02
+
+
+@pytest.mark.asyncio
+async def test_stream_wrapper_concurrent_multi_stream_and_cancellation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Multiple independent player streams run concurrently and handle cancellation cleanly."""
+    import asyncio
+
+    monkeypatch.setenv(ENV_PRESETS_DIR, str(tmp_path / "presets"))
+    mass = _make_mass()
+    mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_ENABLED, True)
+    mass.config.set_raw_player_config_value("p_a", CONF_PLAYER_STREAM_MODE, "studio_punch")
+    mass.config.set_raw_player_config_value("p_b", CONF_PLAYER_STREAM_MODE, "warm_lounge")
+
+    sr = 48000
+    t = np.arange(sr // 4, dtype=np.float64) / sr
+    sig = (0.15 * np.sin(2.0 * math.pi * 440.0 * t)).astype(np.float32)
+    raw = encode_pcm(np.stack([sig, sig], axis=1), "f32le")
+    chunk_size = 960 * 8
+
+    async def _run_player(pid: str) -> bytes:
+        async def source():
+            for off in range(0, len(raw), chunk_size):
+                yield raw[off : off + chunk_size]
+
+        out = bytearray()
+        async for c in wrap_stream_dsp_stream(mass, pid, source(), _FakeAudioFormat(sample_rate=sr)):
+            out.extend(c)
+        return bytes(out)
+
+    res_a, res_b = await asyncio.gather(_run_player("p_a"), _run_player("p_b"))
+    assert len(res_a) == len(raw) and len(res_b) == len(raw)
+    assert res_a != res_b  # Independent presets produced distinct processed outputs
+
+    # Verify early generator close / cancellation cleans up cleanly without errors
+    async def infinite_source():
+        while True:
+            yield raw[:chunk_size]
+
+    gen = wrap_stream_dsp_stream(mass, "p_cancel", infinite_source(), _FakeAudioFormat(sample_rate=sr))
+    first = await gen.__anext__()
+    assert len(first) == chunk_size
+    await gen.aclose()
+
