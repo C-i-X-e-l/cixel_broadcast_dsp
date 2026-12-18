@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import time
 from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any
@@ -14,8 +15,11 @@ from .config import DEFAULT_PRESET, PRESETS, StreamDspConfig
 
 LOGGER = logging.getLogger(__name__)
 
-# Fast mtime-keyed cache so hot-reloading per audio chunk in ma_adapter avoids disk/JSON churn
-_PRESET_FILE_CACHE: dict[Path, tuple[int, int, StreamDspConfig]] = {}
+# Fast mtime+TTL cache so hot-reloading per audio chunk in ma_adapter avoids disk/JSON churn
+_PRESET_STAT_TTL_S = 2.0
+_PRESET_FILE_CACHE: dict[Path, tuple[int, int, float, StreamDspConfig]] = {}
+_SEEDED_DIRS: set[Path] = set()
+_VALID_SLUG_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 
 DEFAULT_PRESETS_DIR = "/data/stream_dsp_presets"
 ENV_PRESETS_DIR = "CIXPACK_STREAM_PRESETS_DIR"
@@ -44,6 +48,18 @@ def slugify_preset_name(name: str) -> str:
     if not slug or slug in ("custom", PRESET_CURRENT):
         slug = "user_preset"
     return slug[:48]
+
+
+def _safe_preset_path(target: Path, slug: str) -> Path | None:
+    """Resolve ``<target>/<slug>.json`` safely, rejecting any path traversal or invalid slug."""
+    key = slug.strip().lower()
+    if not _VALID_SLUG_RE.fullmatch(key):
+        return None
+    base = target.resolve()
+    candidate = (base / f"{key}.json").resolve()
+    if candidate.parent != base:
+        return None
+    return target / f"{key}.json"
 
 
 def ensure_default_presets(presets_dir: str | Path | None = None) -> Path | None:
@@ -192,9 +208,11 @@ def delete_preset_file(slug: str, presets_dir: str | Path | None = None) -> Path
         raise ValueError(f"Cannot delete the default '{PRESET_TITLES[DEFAULT_PRESET]}' preset.")
 
     target = get_presets_dir(presets_dir)
+    json_path = _safe_preset_path(target, key)
+    if json_path is None:
+        raise ValueError(f"Invalid preset slug: {slug!r}")
     if not target.is_dir():
         raise FileNotFoundError(f"Presets directory not found: {target}")
-    json_path = target / f"{key}.json"
     if json_path.is_file():
         json_path.unlink()
         _PRESET_FILE_CACHE.pop(json_path, None)
@@ -259,24 +277,33 @@ def load_preset_by_slug(
     """Load a preset from disk first (preserving user edits), falling back to built-ins."""
     key = slug.strip().lower()
     target = get_presets_dir(presets_dir)
-    json_path = target / f"{key}.json"
+    json_path = _safe_preset_path(target, key)
+    if json_path is None:
+        return None
 
-    # Fast path: if the preset file already exists and matches cached (mtime_ns, size), avoid re-reading disk
+    now = time.monotonic()
+    cached = _PRESET_FILE_CACHE.get(json_path)
+    if cached is not None and (now - cached[2]) < _PRESET_STAT_TTL_S:
+        return _clone_config(cached[3])
+
+    # Check mtime/size at most once per TTL window to avoid per-chunk event-loop stat() churn
     try:
         st = json_path.stat()
-        cached = _PRESET_FILE_CACHE.get(json_path)
         if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
-            return _clone_config(cached[2])
+            _PRESET_FILE_CACHE[json_path] = (cached[0], cached[1], now, cached[3])
+            return _clone_config(cached[3])
     except OSError:
         _PRESET_FILE_CACHE.pop(json_path, None)
-        ensure_default_presets(presets_dir)
+        if target not in _SEEDED_DIRS:
+            _SEEDED_DIRS.add(target)
+            ensure_default_presets(presets_dir)
 
     if target.is_dir() and json_path.is_file():
         try:
             st = json_path.stat()
             _, cfg = parse_preset_json(json_path.read_text(encoding="utf-8"), fallback_name=key)
             cfg.preset = key
-            _PRESET_FILE_CACHE[json_path] = (st.st_mtime_ns, st.st_size, _clone_config(cfg))
+            _PRESET_FILE_CACHE[json_path] = (st.st_mtime_ns, st.st_size, now, _clone_config(cfg))
             return cfg
         except Exception as err:
             LOGGER.warning("Failed to load stream preset %s: %s", json_path, err)

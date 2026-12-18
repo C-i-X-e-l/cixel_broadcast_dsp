@@ -26,18 +26,20 @@ LABEL org.opencontainers.image.title="Music Assistant + cixpack_stream_dsp" \
 COPY cixpack_stream_dsp /tmp/cixpack_stream_dsp_pkg/cixpack_stream_dsp
 COPY --from=rust-builder /src/rust/target/release/libcixpack_stream_dsp.so \
     /tmp/cixpack_stream_dsp_pkg/cixpack_stream_dsp/native/libcixpack_stream_dsp.so
-COPY docker/patch_ma.py /tmp/cixpack_stream_dsp_pkg/patch_ma.py
+COPY docker/patch_ma.py /tmp/patch_ma.py
 
+# Remove staging copy BEFORE --verify so verification imports the real site-packages installation
 RUN set -eu \
     && SITE_PACKAGES="$("$VIRTUAL_ENV/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" \
     && rm -rf "${SITE_PACKAGES}/cixpack_stream_dsp" \
     && cp -r /tmp/cixpack_stream_dsp_pkg/cixpack_stream_dsp "${SITE_PACKAGES}/cixpack_stream_dsp" \
-    && "$VIRTUAL_ENV/bin/python" /tmp/cixpack_stream_dsp_pkg/patch_ma.py "${SITE_PACKAGES}" \
+    && rm -rf /tmp/cixpack_stream_dsp_pkg \
+    && "$VIRTUAL_ENV/bin/python" /tmp/patch_ma.py "${SITE_PACKAGES}" \
     && "$VIRTUAL_ENV/bin/python" -m compileall -q \
         "${SITE_PACKAGES}/cixpack_stream_dsp" \
         "${SITE_PACKAGES}/music_assistant/controllers/streams/controller.py" \
         "${SITE_PACKAGES}/music_assistant/controllers/streams/audio.py" \
         "${SITE_PACKAGES}/music_assistant/controllers/config/players.py" \
-    && "$VIRTUAL_ENV/bin/python" /tmp/cixpack_stream_dsp_pkg/patch_ma.py --verify "${SITE_PACKAGES}" \
+    && "$VIRTUAL_ENV/bin/python" /tmp/patch_ma.py --verify "${SITE_PACKAGES}" \
     && chmod -R a+rX "${SITE_PACKAGES}/cixpack_stream_dsp" \
-    && rm -rf /tmp/cixpack_stream_dsp_pkg
+    && rm -f /tmp/patch_ma.py

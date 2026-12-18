@@ -6,10 +6,13 @@ import math
 
 import numpy as np
 import pytest
-
 from cixpack_stream_dsp import DEFAULT_PRESET, PRESETS, StreamDspConfig, StreamDspEngine
 from cixpack_stream_dsp.metering import analyze_audio, format_comparison_report
-from cixpack_stream_dsp.native_bridge import _CDspMetrics, _CDspParams, load_native_library
+from cixpack_stream_dsp.native_bridge import (
+    _CDspMetrics,
+    _CDspParams,
+    load_native_library,
+)
 from cixpack_stream_dsp.pcm import decode_pcm, encode_pcm
 
 
@@ -451,4 +454,123 @@ def test_stream_core_v4_crossovers_natural_pan_target_lock_and_toggles() -> None
     leak_nat = float(np.sqrt(np.mean(o_nat[:, 1] ** 2))) / max(float(np.sqrt(np.mean(o_nat[:, 0] ** 2))), 1e-9)
     leak_tight = float(np.sqrt(np.mean(o_tight[:, 1] ** 2))) / max(float(np.sqrt(np.mean(o_tight[:, 0] ** 2))), 1e-9)
     assert leak_nat < leak_tight * 0.5
+
+
+@pytest.mark.parametrize("channels", [3, 4, 6, 8])
+def test_multichannel_surround_up_to_7_1_passes_through_untouched(channels: int) -> None:
+    """3ch through 7.1 (8ch) surround signals pass through bit-identically without truncation or LFE corruption."""
+    sr = 48000
+    rng = np.random.default_rng(channels * 100 + 7)
+    src = (0.25 * rng.standard_normal((1024, channels))).astype(np.float32)
+
+    with StreamDspEngine(sr, StreamDspConfig.from_preset("modern_radio")) as eng:
+        out_copy = eng.process_array(src, in_place=False)
+        assert out_copy.shape == src.shape
+        assert np.array_equal(out_copy, src)
+
+        buf = src.copy()
+        out_inplace = eng.process_array(buf, in_place=True)
+        assert out_inplace is buf
+        assert np.array_equal(out_inplace, src)
+
+        raw_in = encode_pcm(src, "f32le")
+        raw_out = eng.process_pcm_bytes(raw_in, pcm_format="f32le", channels=channels)
+        assert raw_out == raw_in
+
+
+def test_invalid_channel_counts_and_array_shapes_raise_value_error() -> None:
+    sr = 48000
+    with StreamDspEngine(sr, StreamDspConfig.from_preset("studio_punch")) as eng:
+        with pytest.raises(ValueError):
+            eng.process_array(np.zeros((64, 0), dtype=np.float32))
+        with pytest.raises(ValueError):
+            eng.process_array(np.zeros((64, 9), dtype=np.float32))
+        with pytest.raises(ValueError):
+            eng.process_array(np.zeros((4, 4, 2), dtype=np.float32))
+        with pytest.raises(ValueError):
+            eng.process_pcm_bytes(b"\x00" * 64, pcm_format="f32le", channels=0)
+        with pytest.raises(ValueError):
+            eng.process_pcm_bytes(b"\x00" * 72, pcm_format="f32le", channels=9)
+
+    with pytest.raises(ValueError):
+        decode_pcm(b"\x00" * 16, "f32le", channels=0)
+
+
+def test_readonly_inplace_buffer_and_u8_nan_odd_bytes_and_extreme_rates() -> None:
+    sr = 48000
+    src = _make_music_like_stereo(sr, seconds=0.05)
+    readonly_buf = src.copy()
+    readonly_buf.setflags(write=False)
+
+    with StreamDspEngine(sr, StreamDspConfig.from_preset("studio_punch")) as eng:
+        out = eng.process_array(readonly_buf, in_place=True)
+        assert out is not readonly_buf
+        assert out.shape == readonly_buf.shape
+        assert np.all(np.isfinite(out))
+
+        # Odd-byte / sub-frame PCM payloads return empty bytes consistently across all formats
+        for fmt in ("f32le", "s16le", "s24le", "s32le", "u8"):
+            assert eng.process_pcm_bytes(b"\x01", pcm_format=fmt, channels=2) == b""
+
+    # u8 PCM roundtrip + NaN/Inf sanitization before integer casts
+    raw_u8 = encode_pcm(src[:128], "u8")
+    with StreamDspEngine(sr, StreamDspConfig.from_preset("studio_punch")) as eng:
+        out_u8 = eng.process_pcm_bytes(raw_u8, pcm_format="u8", channels=2)
+    assert len(out_u8) == len(raw_u8)
+    dec_u8 = decode_pcm(out_u8, "u8", channels=2)
+    assert dec_u8.shape == (128, 2)
+    assert np.all(np.isfinite(dec_u8))
+
+    dirty = np.array([[np.nan, np.inf], [-np.inf, 0.5]], dtype=np.float32)
+    for fmt in ("s16le", "s24le", "s32le", "u8"):
+        enc = encode_pcm(dirty, fmt)
+        dec = decode_pcm(enc, fmt, channels=2)
+        assert np.all(np.isfinite(dec))
+        assert abs(float(dec[0, 0])) < 0.02  # NaN sanitized to 0.0
+        assert float(dec[0, 1]) > 0.95  # +Inf clamped to +1.0
+        assert float(dec[1, 0]) < -0.95  # -Inf clamped to -1.0
+
+    # Config _clamp must map NaN to safe defaults, never maximum boost/drive (`hi`)
+    cfg_nan = StreamDspConfig.from_preset(
+        "studio_punch",
+        {"final_drive_db": float("nan"), "deep_bass_db": float("nan"), "output_gain_db": float("nan")},
+    )
+    assert math.isfinite(cfg_nan.final_drive_db) and cfg_nan.final_drive_db == pytest.approx(1.5)
+    assert math.isfinite(cfg_nan.deep_bass_db) and cfg_nan.deep_bass_db == pytest.approx(2.2)
+    assert math.isfinite(cfg_nan.output_gain_db) and cfg_nan.output_gain_db == pytest.approx(0.0)
+
+    # Extreme supported sample rates (8 kHz and 192 kHz) run cleanly without OOB
+    for extreme_sr in (8000, 192000):
+        tiny = _make_music_like_stereo(extreme_sr, seconds=0.05)
+        with StreamDspEngine(extreme_sr, StreamDspConfig.from_preset("studio_punch")) as eng:
+            res = eng.process_array(tiny)
+            assert res.shape == tiny.shape
+            assert np.all(np.isfinite(res))
+
+
+def test_concurrent_independent_stereo_streams_bit_exact() -> None:
+    """Multiple independent StreamDspEngine instances run concurrently with zero cross-talk."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    sr = 48000
+    presets = ("studio_punch", "modern_radio", "warm_lounge", "punchy_chr")
+    inputs = [
+        (_make_music_like_stereo(sr, seconds=0.35) * (0.6 + 0.25 * idx)).astype(np.float32)
+        for idx in range(len(presets))
+    ]
+
+    def _run_stream(args: tuple[str, np.ndarray]) -> np.ndarray:
+        slug, buf = args
+        with StreamDspEngine(sr, StreamDspConfig.from_preset(slug)) as eng:
+            chunks = [eng.process_array(buf[i : i + 960]) for i in range(0, len(buf), 960)]
+            return np.concatenate(chunks, axis=0)
+
+    seq_outputs = [_run_stream((slug, buf)) for slug, buf in zip(presets, inputs, strict=True)]
+
+    with ThreadPoolExecutor(max_workers=len(presets)) as pool:
+        par_outputs = list(pool.map(_run_stream, zip(presets, inputs, strict=True)))
+
+    for slug, seq, par in zip(presets, seq_outputs, par_outputs, strict=True):
+        assert np.array_equal(seq, par), f"Concurrent stream mismatch on preset {slug}"
+
 

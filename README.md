@@ -6,7 +6,7 @@ A real-time, **11-stage 7-band stream music processor** overlay for **Music Assi
 
 ## Architecture & 11-Stage Signal Chain
 
-The processor runs **post-crossfade** on the continuous stream (once per source/queue feed, fanning out phase-locked to synced devices) so crossfade detectors analyze untouched track tails while outgoing fade-outs and incoming tracks are glued seamlessly together without clicks or volume jumps.
+The processor runs **post-crossfade** on the continuous stream (once per source/queue feed, fanning out phase-locked to synced devices, while independent players/streams run concurrently across CPU cores via GIL-free native FFI calls) so crossfade detectors analyze untouched track tails while outgoing fade-outs and incoming tracks are glued seamlessly together without clicks or volume jumps. Mono (`1ch`) and stereo (`2ch`) streams are processed in full; multichannel surround streams (`3ch` up to `7.1 / 8ch`) and unsupported PCM encodings pass through transparently untouched so surround channel balance and LFE are never disturbed.
 
 1. **Input Trim + 25 Hz Subsonic Filter** — 2nd-order Butterworth high-pass filter strips DC offset and infrasonic rumble.
 2. **4-Stage Allpass Phase Rotator** — makes asymmetrical vocal and horn waveforms symmetrical for 1–3 dB of cleaner loudness headroom without altering tone (toggleable).
@@ -22,7 +22,7 @@ The processor runs **post-crossfade** on the continuous stream (once per source/
    - Per-band fast peak limiters + **dedicated high-frequency de-harsh / brilliance limiter** (Bands 6–7 with adjustable speed preventing high-frequency intermodulation without dulling top-octave air)
 9. **Post-Multiband Wideband Glue / Density Compressor** — perceptually weighted progressive-release glue (ignoring sub-bass below `220 Hz` in its detector) binding all 7 bands into one cohesive mix before peak control.
 10. **4-Band Priority-Protected Distortion-Controlled Final Peak Stage** — phase-aligned 4-band Linkwitz-Riley split (`200 Hz / 900 Hz / 2.8 kHz`) with pre-armed High/Vocal priority headroom protection, **drive-invariant broadband headroom scaling**, **sustained-RMS intra-band intermodulation governors**, a **ceiling-tied harmonic-filtered bass clipper**, **phase-aligned 2×/4× half-band split-band clippers**, **independent 4-band smooth lookahead peak limiters**, and a **broadband-only 4× safety clipper**.
-11. **Post-Clipper Treble Trim + 5 ms Smooth Lookahead True-Peak Limiter + Optional LUFS Target Lock** — gentle `6.5 kHz` brilliance shelf followed by an independent 8× true-peak ceiling limiter enforcing a strict `-1.0 dBTP` ceiling with zero splatter and zero inter-sample overs, plus optional ITU-R BS.1770 Output Loudness Target Lock (`-24` to `-6 LUFS`) or Output Unity Auto-Gain.
+11. **Post-Clipper Treble Trim + 5 ms Smooth Lookahead True-Peak Limiter + Optional LUFS Target Lock** — gentle `6.5 kHz` brilliance shelf followed by an independent 4× oversampled true-peak ceiling limiter enforcing a strict `-1.0 dBTP` ceiling with zero splatter and zero inter-sample overs, plus optional ITU-R BS.1770 Output Loudness Target Lock (`-24` to `-6 LUFS`) or Output Unity Auto-Gain.
 
 ---
 

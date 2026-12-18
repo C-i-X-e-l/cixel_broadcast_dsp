@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -135,6 +136,7 @@ class DspMetricsSnapshot:
 
 
 _LIB_CACHE: ctypes.CDLL | None = None
+_LIB_LOAD_LOCK = threading.Lock()
 
 
 def _candidate_library_paths() -> list[Path]:
@@ -176,63 +178,66 @@ def load_native_library() -> ctypes.CDLL:
     global _LIB_CACHE
     if _LIB_CACHE is not None:
         return _LIB_CACHE
+    with _LIB_LOAD_LOCK:
+        if _LIB_CACHE is not None:
+            return _LIB_CACHE
 
-    lib_path = find_native_library()
-    lib = ctypes.CDLL(str(lib_path))
+        lib_path = find_native_library()
+        lib = ctypes.CDLL(str(lib_path))
 
-    lib.dsp_params_size.argtypes = []
-    lib.dsp_params_size.restype = ctypes.c_uint32
+        lib.dsp_params_size.argtypes = []
+        lib.dsp_params_size.restype = ctypes.c_uint32
 
-    lib.dsp_metrics_size.argtypes = []
-    lib.dsp_metrics_size.restype = ctypes.c_uint32
+        lib.dsp_metrics_size.argtypes = []
+        lib.dsp_metrics_size.restype = ctypes.c_uint32
 
-    rust_params_sz = int(lib.dsp_params_size())
-    py_params_sz = ctypes.sizeof(_CDspParams)
-    if rust_params_sz != py_params_sz:
-        raise RuntimeError(
-            f"C-ABI DspParams size mismatch: Rust={rust_params_sz} bytes vs Python={py_params_sz} bytes"
-        )
+        rust_params_sz = int(lib.dsp_params_size())
+        py_params_sz = ctypes.sizeof(_CDspParams)
+        if rust_params_sz != py_params_sz:
+            raise RuntimeError(
+                f"C-ABI DspParams size mismatch: Rust={rust_params_sz} bytes vs Python={py_params_sz} bytes"
+            )
 
-    rust_metrics_sz = int(lib.dsp_metrics_size())
-    py_metrics_sz = ctypes.sizeof(_CDspMetrics)
-    if rust_metrics_sz != py_metrics_sz:
-        raise RuntimeError(
-            f"C-ABI DspMetrics size mismatch: Rust={rust_metrics_sz} bytes vs Python={py_metrics_sz} bytes"
-        )
+        rust_metrics_sz = int(lib.dsp_metrics_size())
+        py_metrics_sz = ctypes.sizeof(_CDspMetrics)
+        if rust_metrics_sz != py_metrics_sz:
+            raise RuntimeError(
+                f"C-ABI DspMetrics size mismatch: Rust={rust_metrics_sz} bytes vs Python={py_metrics_sz} bytes"
+            )
 
-    lib.dsp_new.argtypes = [ctypes.c_uint32, ctypes.POINTER(_CDspParams)]
-    lib.dsp_new.restype = ctypes.c_void_p
+        lib.dsp_new.argtypes = [ctypes.c_uint32, ctypes.POINTER(_CDspParams)]
+        lib.dsp_new.restype = ctypes.c_void_p
 
-    lib.dsp_free.argtypes = [ctypes.c_void_p]
-    lib.dsp_free.restype = None
+        lib.dsp_free.argtypes = [ctypes.c_void_p]
+        lib.dsp_free.restype = None
 
-    lib.dsp_update_params.argtypes = [ctypes.c_void_p, ctypes.POINTER(_CDspParams)]
-    lib.dsp_update_params.restype = None
+        lib.dsp_update_params.argtypes = [ctypes.c_void_p, ctypes.POINTER(_CDspParams)]
+        lib.dsp_update_params.restype = None
 
-    lib.dsp_reset.argtypes = [ctypes.c_void_p]
-    lib.dsp_reset.restype = None
+        lib.dsp_reset.argtypes = [ctypes.c_void_p]
+        lib.dsp_reset.restype = None
 
-    lib.dsp_reset_loudness_meters.argtypes = [ctypes.c_void_p]
-    lib.dsp_reset_loudness_meters.restype = None
+        lib.dsp_reset_loudness_meters.argtypes = [ctypes.c_void_p]
+        lib.dsp_reset_loudness_meters.restype = None
 
-    lib.dsp_latency_samples.argtypes = [ctypes.c_void_p]
-    lib.dsp_latency_samples.restype = ctypes.c_uint32
+        lib.dsp_latency_samples.argtypes = [ctypes.c_void_p]
+        lib.dsp_latency_samples.restype = ctypes.c_uint32
 
-    lib.dsp_process_interleaved_f32.argtypes = [
-        ctypes.c_void_p,
-        ctypes.POINTER(ctypes.c_float),
-        ctypes.c_size_t,
-    ]
-    lib.dsp_process_interleaved_f32.restype = None
+        lib.dsp_process_interleaved_f32.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.c_size_t,
+        ]
+        lib.dsp_process_interleaved_f32.restype = None
 
-    lib.dsp_get_metrics.argtypes = [ctypes.c_void_p, ctypes.POINTER(_CDspMetrics)]
-    lib.dsp_get_metrics.restype = None
+        lib.dsp_get_metrics.argtypes = [ctypes.c_void_p, ctypes.POINTER(_CDspMetrics)]
+        lib.dsp_get_metrics.restype = None
 
-    lib.dsp_default_params.argtypes = [ctypes.POINTER(_CDspParams)]
-    lib.dsp_default_params.restype = None
+        lib.dsp_default_params.argtypes = [ctypes.POINTER(_CDspParams)]
+        lib.dsp_default_params.restype = None
 
-    _LIB_CACHE = lib
-    return lib
+        _LIB_CACHE = lib
+        return lib
 
 
 def config_to_c_params(cfg: StreamDspConfig) -> _CDspParams:
@@ -311,11 +316,17 @@ def config_to_c_params(cfg: StreamDspConfig) -> _CDspParams:
 
 
 class StreamDspEngine:
-    """Stateful real-time 7-band stream processor instance backed by the Rust cdylib."""
+    """Stateful real-time 7-band stream processor instance backed by the Rust cdylib.
+
+    Each instance holds its own Rust state and per-instance lock, so multiple independent
+    stereo streams can run concurrently across CPU cores while preventing any FFI race
+    between worker processing and ``close()`` on async cancellation.
+    """
 
     def __init__(self, sample_rate: int = 44100, config: StreamDspConfig | None = None) -> None:
         self.sample_rate = int(sample_rate)
         self.config = config if config is not None else StreamDspConfig()
+        self._lock = threading.Lock()
         self._lib = load_native_library()
         c_params = config_to_c_params(self.config)
         handle = self._lib.dsp_new(ctypes.c_uint32(self.sample_rate), ctypes.byref(c_params))
@@ -325,58 +336,84 @@ class StreamDspEngine:
 
     @property
     def latency_samples(self) -> int:
-        if not self._handle:
-            return 0
-        return int(self._lib.dsp_latency_samples(ctypes.c_void_p(self._handle)))
+        with self._lock:
+            if not self._handle:
+                return 0
+            return int(self._lib.dsp_latency_samples(ctypes.c_void_p(self._handle)))
 
     def update_config(self, config: StreamDspConfig) -> None:
         """Smoothly apply updated DSP parameters mid-stream with zero clicks or resets."""
-        self.config = config
-        if not self._handle:
-            return
-        c_params = config_to_c_params(config)
-        self._lib.dsp_update_params(ctypes.c_void_p(self._handle), ctypes.byref(c_params))
+        with self._lock:
+            self.config = config
+            if not self._handle:
+                return
+            c_params = config_to_c_params(config)
+            self._lib.dsp_update_params(ctypes.c_void_p(self._handle), ctypes.byref(c_params))
 
     def reset(self) -> None:
-        if self._handle:
-            self._lib.dsp_reset(ctypes.c_void_p(self._handle))
+        with self._lock:
+            if self._handle:
+                self._lib.dsp_reset(ctypes.c_void_p(self._handle))
 
     def reset_loudness_meters(self) -> None:
-        if self._handle:
-            self._lib.dsp_reset_loudness_meters(ctypes.c_void_p(self._handle))
+        with self._lock:
+            if self._handle:
+                self._lib.dsp_reset_loudness_meters(ctypes.c_void_p(self._handle))
 
     def process_array(self, samples: np.ndarray, *, in_place: bool = False) -> np.ndarray:
-        """Process a float32 audio array of shape ``(frames, 2)`` (or ``(frames, 1)`` mono)."""
-        if not self._handle:
-            raise RuntimeError("StreamDspEngine has been closed")
+        """Process a float32 audio array of shape ``(frames, channels)``.
+
+        - ``1ch`` (mono) and ``2ch`` (stereo): full 11-stage 7-band processing.
+        - ``3..8ch`` (up to 7.1 surround): transparent passthrough preserving exact
+          channel count, LFE, and surround imaging balance.
+        - ``0ch``, ``>8ch``, or ``ndim > 2``: raises ``ValueError``.
+        """
         arr = np.asarray(samples, dtype=np.float32)
         if arr.ndim == 1:
             arr = arr[:, None]
-        if arr.shape[0] == 0:
-            return arr.copy() if not in_place else arr
+        elif arr.ndim != 2:
+            raise ValueError(f"Expected 1D or 2D audio array, got shape {arr.shape}")
 
-        orig_channels = arr.shape[1]
-        if orig_channels == 1:
-            stereo = np.ascontiguousarray(np.repeat(arr, 2, axis=1), dtype=np.float32)
-        elif orig_channels == 2:
-            if in_place and arr.flags["C_CONTIGUOUS"] and arr.dtype == np.float32:
-                stereo = arr
+        orig_channels = int(arr.shape[1])
+        if orig_channels < 1 or orig_channels > 8:
+            raise ValueError(
+                f"Unsupported channel count {orig_channels}; expected 1..8 channels (mono through 7.1)"
+            )
+
+        with self._lock:
+            if not self._handle:
+                raise RuntimeError("StreamDspEngine has been closed")
+            if arr.shape[0] == 0:
+                return arr if (in_place and arr.flags["WRITEABLE"]) else arr.copy()
+
+            # Multichannel surround (3..8ch, up to 7.1): transparent passthrough
+            if orig_channels > 2:
+                return arr if (in_place and arr.flags["WRITEABLE"]) else arr.copy()
+
+            if orig_channels == 1:
+                stereo = np.ascontiguousarray(np.repeat(arr, 2, axis=1), dtype=np.float32)
             else:
-                stereo = np.ascontiguousarray(arr, dtype=np.float32).copy()
-        else:
-            stereo = np.ascontiguousarray(arr[:, :2], dtype=np.float32).copy()
+                if (
+                    in_place
+                    and arr.flags["C_CONTIGUOUS"]
+                    and arr.flags["WRITEABLE"]
+                    and arr.dtype == np.float32
+                ):
+                    stereo = arr
+                else:
+                    stereo = np.ascontiguousarray(arr, dtype=np.float32).copy()
 
-        frames = stereo.shape[0]
-        ptr = stereo.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
-        self._lib.dsp_process_interleaved_f32(
-            ctypes.c_void_p(self._handle),
-            ptr,
-            ctypes.c_size_t(frames),
-        )
+            frames = stereo.shape[0]
+            ptr = stereo.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+            self._lib.dsp_process_interleaved_f32(
+                ctypes.c_void_p(self._handle),
+                ptr,
+                ctypes.c_size_t(frames),
+            )
 
         if orig_channels == 1:
             mono = 0.5 * (stereo[:, 0:1] + stereo[:, 1:2])
-            if in_place and arr.shape[1] == 1:
+            if in_place and arr.shape[1] == 1 and arr.flags["WRITEABLE"]:
                 arr[:] = mono
                 return arr
             return mono
@@ -384,27 +421,39 @@ class StreamDspEngine:
 
     def process_pcm_bytes(self, data: bytes, pcm_format: str = "f32le", channels: int = 2) -> bytes:
         """Process a chunk of raw interleaved PCM bytes and return processed bytes in the same format."""
+        if channels < 1 or channels > 8:
+            raise ValueError(
+                f"Unsupported channel count {channels}; expected 1..8 channels (mono through 7.1)"
+            )
         if not data:
+            return b""
+        # Multichannel surround (3..8ch, up to 7.1): transparent passthrough
+        if channels > 2:
+            if not self._handle:
+                raise RuntimeError("StreamDspEngine has been closed")
             return data
         fmt = pcm_format.lower()
         if fmt in ("f32le", "pcm_f32le") and channels == 2:
             frames = len(data) // 8
             if frames == 0:
-                return data
+                return b""
             arr = np.frombuffer(data[: frames * 8], dtype="<f4").copy().reshape(frames, 2)
             self.process_array(arr, in_place=True)
             return arr.tobytes()
 
         arr = decode_pcm(data, pcm_format, channels=channels)
+        if arr.shape[0] == 0:
+            return b""
         out = self.process_array(arr, in_place=True)
         return encode_pcm(out, pcm_format)
 
     def metrics(self) -> DspMetricsSnapshot:
         """Snapshot live DSP telemetry (RMS, true peak, AGC, 7-band GR, glue GR, stereo gains, limiter)."""
-        if not self._handle:
-            raise RuntimeError("StreamDspEngine has been closed")
-        raw = _CDspMetrics()
-        self._lib.dsp_get_metrics(ctypes.c_void_p(self._handle), ctypes.byref(raw))
+        with self._lock:
+            if not self._handle:
+                raise RuntimeError("StreamDspEngine has been closed")
+            raw = _CDspMetrics()
+            self._lib.dsp_get_metrics(ctypes.c_void_p(self._handle), ctypes.byref(raw))
         return DspMetricsSnapshot(
             input_rms_db=float(raw.input_rms_db),
             output_rms_db=float(raw.output_rms_db),
@@ -421,10 +470,11 @@ class StreamDspEngine:
         )
 
     def close(self) -> None:
-        handle = self._handle
-        if handle:
-            self._handle = None
-            self._lib.dsp_free(ctypes.c_void_p(handle))
+        with self._lock:
+            handle = self._handle
+            if handle:
+                self._handle = None
+                self._lib.dsp_free(ctypes.c_void_p(handle))
 
     def __enter__(self) -> StreamDspEngine:
         return self

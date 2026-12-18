@@ -309,8 +309,8 @@ def patch_site_packages(site_packages: pathlib.Path) -> list[pathlib.Path]:
 
 def verify_overlay(site_packages: pathlib.Path) -> None:
     """Verify patched Music Assistant imports, native Rust DSP library, ConfigEntries, and translations."""
+    import cixpack_stream_dsp
     import numpy as np
-
     from cixpack_stream_dsp import StreamDspConfig, StreamDspEngine
     from cixpack_stream_dsp.ma_adapter import wrap_stream_dsp_stream
     from cixpack_stream_dsp.ma_config import (
@@ -321,6 +321,11 @@ def verify_overlay(site_packages: pathlib.Path) -> None:
     from music_assistant.controllers.config import players as _cfg_players  # type: ignore[import-not-found]
     from music_assistant.controllers.streams import audio as _streams_audio  # type: ignore[import-not-found]
     from music_assistant.controllers.streams import controller as _streams_ctrl  # type: ignore[import-not-found]
+
+    pkg_file = pathlib.Path(cixpack_stream_dsp.__file__).resolve()
+    assert pkg_file.is_relative_to(site_packages.resolve()), (
+        f"Expected cixpack_stream_dsp to import from {site_packages}, got {pkg_file}"
+    )
 
     assert callable(wrap_stream_dsp_stream)
     assert _cfg_players is not None and _streams_audio is not None and _streams_ctrl is not None
@@ -334,6 +339,8 @@ def verify_overlay(site_packages: pathlib.Path) -> None:
         test_out = eng.process_array(test_in)
         assert test_out.shape == (4800, 2)
         assert np.all(np.isfinite(test_out))
+        m = eng.metrics()
+        assert m.output_true_peak_dbtp <= 0.0
 
     entries = build_stream_dsp_entries()
     assert len(entries) >= 70
