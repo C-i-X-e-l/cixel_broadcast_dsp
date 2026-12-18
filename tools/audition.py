@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import shutil
 import struct
 import subprocess
@@ -19,9 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from cixpack_stream_dsp.config import DEFAULT_PRESET, PRESETS, StreamDspConfig
 from cixpack_stream_dsp.metering import analyze_audio, format_comparison_report
-from cixpack_stream_dsp.native_bridge import StreamDspEngine
 from cixpack_stream_dsp.pcm import decode_pcm, encode_pcm
 from cixpack_stream_dsp.presets import PRESET_TITLES, parse_preset_json
+from cixpack_stream_dsp.py_processor import StreamDspEngine
 
 
 def _read_wav(path: Path) -> tuple[np.ndarray, int]:

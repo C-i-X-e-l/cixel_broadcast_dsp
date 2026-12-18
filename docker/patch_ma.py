@@ -308,8 +308,11 @@ def patch_site_packages(site_packages: pathlib.Path) -> list[pathlib.Path]:
 
 
 def verify_overlay(site_packages: pathlib.Path) -> None:
-    """Verify patched Music Assistant imports, native Rust DSP library, ConfigEntries, and translations."""
+    """Verify patched Music Assistant imports, pure-Python/Numba DSP engine, ConfigEntries, and translations."""
     import numpy as np
+    from music_assistant.controllers.config import players as _cfg_players  # type: ignore[import-not-found]
+    from music_assistant.controllers.streams import audio as _streams_audio  # type: ignore[import-not-found]
+    from music_assistant.controllers.streams import controller as _streams_ctrl  # type: ignore[import-not-found]
 
     from cixpack_stream_dsp import StreamDspConfig, StreamDspEngine
     from cixpack_stream_dsp.ma_adapter import wrap_stream_dsp_stream
@@ -318,15 +321,12 @@ def verify_overlay(site_packages: pathlib.Path) -> None:
         build_player_stream_entry,
         build_stream_dsp_entries,
     )
-    from music_assistant.controllers.config import players as _cfg_players  # type: ignore[import-not-found]
-    from music_assistant.controllers.streams import audio as _streams_audio  # type: ignore[import-not-found]
-    from music_assistant.controllers.streams import controller as _streams_ctrl  # type: ignore[import-not-found]
 
     assert callable(wrap_stream_dsp_stream)
     assert _cfg_players is not None and _streams_audio is not None and _streams_ctrl is not None
     assert hasattr(_streams_ctrl.StreamsController, "handle_config_action")
 
-    # Verify native Rust cdylib loads, matches C-ABI struct sizes, and processes stereo f32le cleanly
+    # Verify pure-Python/Numba DSP engine compiles/warms disk cache and processes stereo f32le cleanly
     with StreamDspEngine(48000, StreamDspConfig.from_preset("studio_punch")) as eng:
         test_in = np.zeros((4800, 2), dtype=np.float32)
         test_in[:, 0] = 0.2
@@ -348,7 +348,7 @@ def verify_overlay(site_packages: pathlib.Path) -> None:
 
     print(
         f"Verified cixpack_stream_dsp overlay OK "
-        f"({len(entries)} core entries, {len(TRANSLATION_ENTRIES)} translations, native Rust DSP verified)"
+        f"({len(entries)} core entries, {len(TRANSLATION_ENTRIES)} translations, pure-Python/Numba DSP verified)"
     )
 
 

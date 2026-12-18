@@ -1,4 +1,4 @@
-"""Tests for the Rust 7-band stream DSP core via the Python ctypes bridge and metering."""
+"""Tests for the pure-Python/Numba 7-band stream DSP core and metering."""
 
 from __future__ import annotations
 
@@ -7,9 +7,14 @@ import math
 import numpy as np
 import pytest
 
-from cixpack_stream_dsp import DEFAULT_PRESET, PRESETS, StreamDspConfig, StreamDspEngine
+from cixpack_stream_dsp import (
+    DEFAULT_PRESET,
+    PRESETS,
+    StreamDspConfig,
+    StreamDspEngine,
+    warmup_jit,
+)
 from cixpack_stream_dsp.metering import analyze_audio, format_comparison_report
-from cixpack_stream_dsp.native_bridge import _CDspMetrics, _CDspParams, load_native_library
 from cixpack_stream_dsp.pcm import decode_pcm, encode_pcm
 
 
@@ -297,17 +302,29 @@ def test_dual_threshold_agc_slow_gate_and_freeze() -> None:
     assert 0.3 < g_slow < 4.5
 
 
-def test_c_abi_struct_size_and_default_preset_parity() -> None:
-    import ctypes
-
-    lib = load_native_library()
-    assert lib.dsp_params_size() == ctypes.sizeof(_CDspParams)
-    assert lib.dsp_metrics_size() == ctypes.sizeof(_CDspMetrics)
+def test_pure_python_engine_warmup_nan_safety_and_defaults() -> None:
+    warmup_jit(48000)
     assert DEFAULT_PRESET == "studio_punch"
     cfg = StreamDspConfig()
     assert cfg.preset == "studio_punch"
     assert cfg.bass_mono_enabled is True
     assert cfg.bass_mono_freq_hz == pytest.approx(140.0)
+
+    # Exact group-delay parity across standard Music Assistant sample rates
+    for sr, expected_lat in ((44100, 481), (48000, 511), (96000, 871)):
+        with StreamDspEngine(sr, cfg) as eng:
+            assert eng.latency_samples == expected_lat
+
+    # Non-finite input samples (NaN, +Inf, -Inf) must be sanitized cleanly
+    dirty = _make_music_like_stereo(48000, seconds=0.1)
+    dirty[10, 0] = np.nan
+    dirty[25, 1] = np.inf
+    dirty[40, 0] = -np.inf
+    dirty[55, 1] = 1e6
+    with StreamDspEngine(48000, cfg) as eng:
+        out = eng.process_array(dirty)
+    assert np.all(np.isfinite(out))
+    assert float(np.max(np.abs(out))) <= 1.0
 
 
 def test_pro_core_v2_glue_and_hf_limiter() -> None:

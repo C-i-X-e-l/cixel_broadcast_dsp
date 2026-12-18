@@ -9,7 +9,8 @@ description = "7-band HD stream music processor DSP overlay for Music Assistant"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "numpy>=1.26",
+    "numpy>=2.0",
+    "numba>=0.60",
 ]
 
 [project.optional-dependencies]
@@ -20,9 +21,6 @@ dev = [
 
 [tool.setuptools.packages.find]
 include = ["cixpack_stream_dsp*"]
-
-[tool.setuptools.package-data]
-cixpack_stream_dsp = ["native/*.so", "native/*.dll", "native/*.dylib"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

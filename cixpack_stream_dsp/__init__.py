@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from .config import DEFAULT_PRESET, PRESETS, StreamDspConfig
-from .native_bridge import DspMetricsSnapshot, StreamDspEngine
+from .py_processor import DspMetricsSnapshot, StreamDspEngine, warmup_jit
 
 __all__ = [
     "DEFAULT_PRESET",
     "PRESETS",
+    "DspMetricsSnapshot",
     "StreamDspConfig",
     "StreamDspEngine",
-    "DspMetricsSnapshot",
+    "warmup_jit",
 ]

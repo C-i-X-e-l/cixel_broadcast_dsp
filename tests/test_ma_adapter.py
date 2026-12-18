@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from cixpack_stream_dsp.config import DEFAULT_PRESET, StreamDspConfig
+from cixpack_stream_dsp.config import DEFAULT_PRESET
 from cixpack_stream_dsp.ma_adapter import wrap_stream_dsp_stream
 from cixpack_stream_dsp.ma_config import (
     ACTION_DELETE_PRESET,
@@ -19,17 +19,18 @@ from cixpack_stream_dsp.ma_config import (
     ACTION_IMPORT_PRESET,
     ACTION_LOAD_PRESET,
     ACTION_SAVE_PRESET,
+    CONF_PLAYER_STREAM_MODE,
     CONF_STREAM_AGC_BASS_COUPLING,
     CONF_STREAM_AGC_ENABLED,
     CONF_STREAM_AGC_MAX_RANGE,
     CONF_STREAM_AGC_TARGET,
-    CONF_STREAM_DEEP_BASS,
     CONF_STREAM_BASS_IMPACT,
     CONF_STREAM_BASS_MONO,
     CONF_STREAM_BASS_MONO_FREQ,
     CONF_STREAM_BASS_PUNCH,
     CONF_STREAM_CLARITY_ENABLED,
     CONF_STREAM_CROSSOVER_KEYS,
+    CONF_STREAM_DEEP_BASS,
     CONF_STREAM_DEHARSH_ENABLED,
     CONF_STREAM_DEHARSH_SPEED,
     CONF_STREAM_DENSITY_ENABLED,
@@ -58,7 +59,6 @@ from cixpack_stream_dsp.ma_config import (
     CONF_STREAM_TRANSIENT_RESTORE,
     CONF_STREAM_TRANSIENT_RESTORE_ENABLED,
     CONF_STREAM_WB1_DENSITY,
-    CONF_PLAYER_STREAM_MODE,
     CONF_STREAMS,
     DIV_AGC,
     DIV_CROSSOVERS,
@@ -209,7 +209,7 @@ async def test_stream_wrapper_activates_live_when_toggled_off_to_on_mid_stream(
     assert len(out_chunks) == 2
     # First chunk passed through untouched (bit-identical dry)
     assert out_chunks[0] == c1
-    # Second chunk was actively processed by the Rust stream engine!
+    # Second chunk was actively processed by the stream engine!
     assert out_chunks[1] != c2
     a1 = decode_pcm(out_chunks[0], "f32le", channels=2)
     a2 = decode_pcm(out_chunks[1], "f32le", channels=2)

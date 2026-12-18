@@ -9,8 +9,8 @@ from dataclasses import replace
 from typing import Any
 
 from .ma_config import resolve_player_stream_config
-from .native_bridge import StreamDspEngine
 from .pcm import bytes_per_sample
+from .py_processor import StreamDspEngine
 
 LOGGER = logging.getLogger(__name__)
 
@@ -44,7 +44,7 @@ async def wrap_stream_dsp_stream(
     explicit_config: Any | None = None,
 ) -> AsyncGenerator[bytes, None]:
     """
-    Wrap a post-crossfade raw PCM async generator with the stateful 7-band Rust DSP engine.
+    Wrap a post-crossfade raw PCM async generator with the stateful 7-band DSP engine.
 
     - Runs once per continuous queue/source stream so synced output groups receive an
       identical phase-locked, gain-locked stream feed at 1x CPU cost.
@@ -145,7 +145,7 @@ async def wrap_stream_dsp_stream(
                 continue
 
             payload = data[:usable]
-            # Rust cdylib releases GIL inside worker thread so asyncio loop never stalls
+            # Numba @njit(nogil=True) kernel releases GIL inside worker thread so asyncio loop never stalls
             processed = await asyncio.to_thread(
                 engine.process_pcm_bytes, payload, fmt_str, channels
             )

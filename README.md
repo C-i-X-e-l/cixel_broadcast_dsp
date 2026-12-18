@@ -1,6 +1,6 @@
 # cixpack_stream_dsp
 
-A real-time, **11-stage 7-band stream music processor** overlay for **Music Assistant (`2.10.16`)**, built on a zero-dependency SIMD-accelerated compiled Rust DSP core (`~2.3%` single-core CPU at 48 kHz stereo on x86_64/ARM64) with macro-first native Music Assistant UI controls, live parameter morphing, and bidirectional JSON preset compatibility with the desktop CixPack Stream Processor.
+A real-time, **11-stage 7-band stream music processor** overlay for **Music Assistant (`2.10.16`)**, built as a **100% pure-Python + Numba** DSP core (`~3.7%` single-core CPU at 48 kHz stereo on x86_64/ARM64 using only `numpy` and `numba` already shipped in Music Assistant, with zero native compiler or binary artifacts) with macro-first native Music Assistant UI controls, live parameter morphing, and bidirectional JSON preset compatibility with the desktop CixPack Stream Processor.
 
 ---
 
@@ -72,6 +72,5 @@ python tools/audition.py track.wav --preset studio_punch --compare-ref reference
 ## Development & Tests
 
 ```bash
-cd rust && cargo test --release -- --nocapture && cd ..
 pytest -v
 ```

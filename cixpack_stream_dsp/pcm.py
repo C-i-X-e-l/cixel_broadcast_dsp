@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import numpy as np
 
+# Process 24-bit PCM in L2-cache-friendly chunks to avoid large peak allocations
+_S24_CHUNK_SAMPLES = 65536
+
 
 def bytes_per_sample(pcm_format: str) -> int:
+    """Return byte width per channel sample for ``pcm_format``."""
     fmt = pcm_format.lower()
     if fmt in ("f32le", "pcm_f32le", "s32le", "pcm_s32le"):
         return 4
@@ -25,25 +29,49 @@ def decode_pcm(data: bytes, pcm_format: str, channels: int = 2) -> np.ndarray:
         return np.zeros((0, channels), dtype=np.float32)
 
     if fmt in ("f32le", "pcm_f32le"):
-        arr = np.frombuffer(data, dtype="<f4").astype(np.float32, copy=True)
+        usable = (len(data) // (4 * channels)) * (4 * channels)
+        if usable == 0:
+            return np.zeros((0, channels), dtype=np.float32)
+        arr = np.frombuffer(data, dtype="<f4", count=usable // 4).astype(np.float32, copy=True)
     elif fmt in ("s16le", "pcm_s16le"):
-        arr = np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
+        usable = (len(data) // (2 * channels)) * (2 * channels)
+        if usable == 0:
+            return np.zeros((0, channels), dtype=np.float32)
+        arr = np.frombuffer(data, dtype="<i2", count=usable // 2).astype(np.float32)
+        arr *= np.float32(1.0 / 32768.0)
     elif fmt in ("s32le", "pcm_s32le"):
-        arr = np.frombuffer(data, dtype="<i4").astype(np.float32) / 2147483648.0
+        usable = (len(data) // (4 * channels)) * (4 * channels)
+        if usable == 0:
+            return np.zeros((0, channels), dtype=np.float32)
+        arr = np.frombuffer(data, dtype="<i4", count=usable // 4).astype(np.float32)
+        arr *= np.float32(1.0 / 2147483648.0)
     elif fmt in ("s24le", "pcm_s24le"):
-        raw = np.frombuffer(data, dtype=np.uint8)
-        usable = (len(raw) // (3 * channels)) * 3 * channels
-        raw = raw[:usable].reshape(-1, 3)
-        packed = np.zeros((raw.shape[0], 4), dtype=np.uint8)
-        packed[:, 1:4] = raw
-        arr = (packed.view("<i4").reshape(-1).astype(np.float32)) / 2147483648.0
+        usable = (len(data) // (3 * channels)) * (3 * channels)
+        if usable == 0:
+            return np.zeros((0, channels), dtype=np.float32)
+        n_samples = usable // 3
+        raw = np.frombuffer(data, dtype=np.uint8, count=usable).reshape(n_samples, 3)
+        arr = np.empty(n_samples, dtype=np.float32)
+        scale = np.float32(1.0 / 2147483648.0)
+        packed = np.empty((min(n_samples, _S24_CHUNK_SAMPLES), 4), dtype=np.uint8)
+        packed[:, 0] = 0
+        for start in range(0, n_samples, _S24_CHUNK_SAMPLES):
+            end = min(start + _S24_CHUNK_SAMPLES, n_samples)
+            chunk = packed[: end - start]
+            chunk[:, 1:4] = raw[start:end]
+            np.multiply(chunk.view("<i4").reshape(-1), scale, out=arr[start:end], casting="unsafe")
     elif fmt in ("u8", "pcm_u8"):
-        arr = (np.frombuffer(data, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+        usable = (len(data) // channels) * channels
+        if usable == 0:
+            return np.zeros((0, channels), dtype=np.float32)
+        arr = np.frombuffer(data, dtype=np.uint8, count=usable).astype(np.float32)
+        arr -= np.float32(128.0)
+        arr *= np.float32(1.0 / 128.0)
     else:
         raise ValueError(f"Unsupported PCM format: {pcm_format!r}")
 
     frames = arr.size // channels
-    return np.ascontiguousarray(arr[: frames * channels].reshape(frames, channels), dtype=np.float32)
+    return arr[: frames * channels].reshape(frames, channels)
 
 
 def encode_pcm(samples: np.ndarray, pcm_format: str) -> bytes:
@@ -55,18 +83,31 @@ def encode_pcm(samples: np.ndarray, pcm_format: str) -> bytes:
 
     if fmt in ("f32le", "pcm_f32le"):
         return flat.astype("<f4", copy=False).tobytes()
-    clipped = np.clip(flat, -1.0, 1.0)
+    clipped = np.clip(flat, np.float32(-1.0), np.float32(1.0))
     if fmt in ("s16le", "pcm_s16le"):
-        scaled = np.clip(np.round(clipped * 32767.0), -32768, 32767).astype("<i2")
-        return scaled.tobytes()
+        clipped *= np.float32(32767.0)
+        np.rint(clipped, out=clipped)
+        return clipped.astype("<i2").tobytes()
     if fmt in ("s32le", "pcm_s32le"):
-        scaled = np.clip(np.round(clipped * 2147483647.0), -2147483648, 2147483647).astype("<i4")
-        return scaled.tobytes()
+        # Use float64 only for 32-bit int full precision at extremes
+        scaled = np.rint(clipped.astype(np.float64) * 2147483647.0).clip(
+            -2147483648.0, 2147483647.0
+        )
+        return scaled.astype("<i4").tobytes()
     if fmt in ("s24le", "pcm_s24le"):
-        scaled = np.clip(np.round(clipped * 8388607.0), -8388608, 8388607).astype("<i4")
-        raw = scaled.view(np.uint8).reshape(-1, 4)[:, :3]
-        return raw.tobytes()
+        n_samples = clipped.size
+        out = bytearray(n_samples * 3)
+        out_view = np.frombuffer(out, dtype=np.uint8).reshape(n_samples, 3)
+        for start in range(0, n_samples, _S24_CHUNK_SAMPLES):
+            end = min(start + _S24_CHUNK_SAMPLES, n_samples)
+            chunk = clipped[start:end] * np.float32(8388607.0)
+            np.rint(chunk, out=chunk)
+            i32 = chunk.astype("<i4")
+            out_view[start:end] = i32.view(np.uint8).reshape(-1, 4)[:, :3]
+        return bytes(out)
     if fmt in ("u8", "pcm_u8"):
-        scaled = np.clip(np.round(clipped * 127.0 + 128.0), 0, 255).astype(np.uint8)
-        return scaled.tobytes()
+        clipped *= np.float32(127.0)
+        clipped += np.float32(128.0)
+        np.rint(clipped, out=clipped)
+        return clipped.astype(np.uint8).tobytes()
     raise ValueError(f"Unsupported PCM format: {pcm_format!r}")
