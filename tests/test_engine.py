@@ -6,6 +6,7 @@ import math
 
 import numpy as np
 import pytest
+
 from cixpack_stream_dsp import (
     DEFAULT_PRESET,
     PRESETS,
@@ -470,25 +471,58 @@ def test_stream_core_v4_crossovers_natural_pan_target_lock_and_toggles() -> None
 
 
 @pytest.mark.parametrize("channels", [3, 4, 6, 8])
-def test_multichannel_surround_up_to_7_1_passes_through_untouched(channels: int) -> None:
-    """3ch through 7.1 (8ch) surround signals pass through bit-identically without truncation or LFE corruption."""
+def test_multichannel_surround_up_to_7_1_gain_linked_processing(channels: int) -> None:
+    """3ch through 7.1 (8ch) surround signals receive full gain-linked 11-stage processing."""
     sr = 48000
-    rng = np.random.default_rng(channels * 100 + 7)
-    src = (0.25 * rng.standard_normal((1024, channels))).astype(np.float32)
+    n = sr
+    t = np.arange(n, dtype=np.float64) / sr
+    env = 0.4 + 0.6 * np.exp(-((t % 0.4) / 0.08))
+    base = env * (
+        0.18 * np.sin(2.0 * math.pi * 90.0 * t)
+        + 0.14 * np.sin(2.0 * math.pi * 650.0 * t)
+        + 0.09 * np.sin(2.0 * math.pi * 2800.0 * t)
+    )
+    lfe = env * 0.35 * np.sin(2.0 * math.pi * 50.0 * t)
+    scales = [0.75, 0.75, 1.0, 0.0, 0.40, 0.40, 0.30, 0.30]
+    src = np.zeros((n, channels), dtype=np.float32)
+    for c in range(channels):
+        if channels >= 6 and c == 3:
+            src[:, c] = lfe.astype(np.float32)
+        else:
+            src[:, c] = (base * scales[c]).astype(np.float32)
 
-    with StreamDspEngine(sr, StreamDspConfig.from_preset("modern_radio")) as eng:
-        out_copy = eng.process_array(src, in_place=False)
-        assert out_copy.shape == src.shape
-        assert np.array_equal(out_copy, src)
+    cfg = StreamDspConfig.from_preset("modern_radio", {"final_drive_db": 3.0})
+    with StreamDspEngine(sr, cfg) as eng:
+        out = eng.process_array(src, in_place=False)
+        m = eng.metrics()
 
-        buf = src.copy()
-        out_inplace = eng.process_array(buf, in_place=True)
-        assert out_inplace is buf
-        assert np.array_equal(out_inplace, src)
+    assert out.shape == src.shape
+    assert np.all(np.isfinite(out))
+    assert not np.array_equal(out, src)
+    ceil_lin = 10.0 ** ((-1.0 + 0.12) / 20.0)
+    tail = out[sr // 2 :]
+    for c in range(channels):
+        assert float(np.max(np.abs(tail[:, c]))) <= ceil_lin
 
-        raw_in = encode_pcm(src, "f32le")
-        raw_out = eng.process_pcm_bytes(raw_in, pcm_format="f32le", channels=channels)
-        assert raw_out == raw_in
+    rms_c0 = float(np.sqrt(np.mean(tail[:, 0] ** 2)))
+    rms_c2 = float(np.sqrt(np.mean(tail[:, 2] ** 2)))
+    exp_db = 20.0 * math.log10(scales[0] / scales[2])
+    act_db = 20.0 * math.log10(rms_c0 / max(rms_c2, 1e-12))
+    assert abs(act_db - exp_db) < 0.40
+    if channels >= 6:
+        assert float(np.sqrt(np.mean(tail[:, 3] ** 2))) > 0.08
+    assert m.output_true_peak_dbtp <= -0.8
+
+    with StreamDspEngine(sr, StreamDspConfig.from_preset("modern_radio", {"enabled": False})) as eng_b:
+        lat = eng_b.latency_samples
+        out_b = eng_b.process_array(src[: lat + 256])
+    assert np.allclose(out_b[lat:], src[:256], atol=1e-5)
+
+    raw_in = encode_pcm(src[:512], "f32le")
+    with StreamDspEngine(sr, cfg) as eng_pcm:
+        raw_out = eng_pcm.process_pcm_bytes(raw_in, pcm_format="f32le", channels=channels)
+    assert len(raw_out) == len(raw_in)
+    assert np.all(np.isfinite(decode_pcm(raw_out, "f32le", channels=channels)))
 
 
 def test_invalid_channel_counts_and_array_shapes_raise_value_error() -> None:

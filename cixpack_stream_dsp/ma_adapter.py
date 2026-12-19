@@ -145,8 +145,8 @@ async def wrap_stream_dsp_stream(
     - Runs once per continuous queue/source stream so synced output groups receive an
       identical phase-locked, gain-locked stream feed at 1x CPU cost, while independent
       players/streams process concurrently across CPU cores via GIL-free Numba kernels.
-    - Passes through multichannel surround (up to 7.1 / 8ch) and unsupported PCM formats
-      untouched so surround mixes and unusual encodings never break or distort.
+    - Full gain-linked multichannel surround processing up to 7.1 (1..8ch), while
+      unsupported PCM encodings pass through untouched without crashing.
     - Supports live mid-stream OFF <-> ON toggling and slider/preset morphing (~25 ms ramp)
       with zero silence dropout, zero clicks, and zero stream/AirPlay restarts.
     - Preserves exact PCM frame boundaries even if upstream chunks are unaligned.
@@ -161,31 +161,22 @@ async def wrap_stream_dsp_stream(
     channels = int(getattr(pcm_format, "channels", 2) or 2)
     fmt_str = _pcm_format_string(pcm_format)
 
-    # Transparent passthrough for unsupported PCM encodings, multichannel surround (3..8ch / 5.1 / 7.1),
-    # or out-of-range sample rates — never crash, truncate, or corrupt surround channel balance.
-    if fmt_str is None or channels not in (1, 2) or not (8000 <= sample_rate <= 192000):
+    # Transparent passthrough for unsupported PCM encodings, >7.1 channel counts,
+    # or out-of-range sample rates — 1ch..8ch (mono through 7.1 surround) are processed in full.
+    if fmt_str is None or not (1 <= channels <= 8) or not (8000 <= sample_rate <= 192000):
         should_log = (
             explicit_config.enabled
             if explicit_config is not None
             else is_player_stream_enabled_fast(mass, player_id)
         )
         if should_log:
-            if 3 <= channels <= 8 and fmt_str is not None:
-                LOGGER.info(
-                    "Passing through %d-channel surround stream untouched for %s (%d Hz %s)",
-                    channels,
-                    player_id or "stream",
-                    sample_rate,
-                    fmt_str,
-                )
-            else:
-                LOGGER.warning(
-                    "Bypassing stream processor for %s: unsupported format (%d Hz, %dch, %r)",
-                    player_id or "stream",
-                    sample_rate,
-                    channels,
-                    getattr(pcm_format, "content_type", pcm_format),
-                )
+            LOGGER.warning(
+                "Bypassing stream processor for %s: unsupported format (%d Hz, %dch, %r)",
+                player_id or "stream",
+                sample_rate,
+                channels,
+                getattr(pcm_format, "content_type", pcm_format),
+            )
         async for chunk in audio_input:
             yield chunk
         return

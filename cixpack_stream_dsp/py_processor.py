@@ -21,7 +21,7 @@ from __future__ import annotations
 import math
 import threading
 from dataclasses import dataclass
-from typing import Self
+from typing import Any, Self
 
 import numpy as np
 import numpy.typing as npt
@@ -3127,6 +3127,8 @@ class StreamDspEngine:
         self.config = config if config is not None else StreamDspConfig()
         self._lock = threading.Lock()
         self._closed = False
+        self._surround: Any | None = None
+        self._last_used_surround = False
         self._fs = float(max(8000, min(192000, self.sample_rate)))
         self._ctrl_fs = self._fs / float(CTRL_DECIM)
 
@@ -3512,18 +3514,24 @@ class StreamDspEngine:
             self._eff_tu[:] = eu
             self._pi[PI_PARAMS_SETTLED] = 0
             self._pi[PI_GAINS_SETTLED] = 0
+            if self._surround is not None:
+                self._surround.update_config(config)
 
     def reset(self) -> None:
         """Clear all filter, delay, AGC, and loudness states cleanly."""
         with self._lock:
             if not self._closed:
                 self._reset_with_config(self.config)
+                if self._surround is not None:
+                    self._surround.reset_with_config(self.config)
 
     def reset_loudness_meters(self) -> None:
         """Clear Integrated (I) and Loudness Range (LRA) histograms."""
         with self._lock:
             if self._closed:
                 return
+            if self._surround is not None:
+                self._surround.reset_loudness_meters()
             self._r128_int_counts.fill(0)
             self._r128_int_pwr.fill(0.0)
             self._r128_lra_counts.fill(0)
@@ -3543,9 +3551,8 @@ class StreamDspEngine:
     ) -> npt.NDArray[np.float32]:
         """Process a float32 audio array of shape ``(frames, channels)``.
 
-        Supports 1-channel (mono), 2-channel (stereo), and transparent passthrough for
-        3-to-8-channel surround layouts (up to 7.1) so multichannel streams are never
-        truncated or have their surround/LFE balance disrupted.
+        Supports 1-channel (mono), 2-channel (stereo), and full gain-linked 3-to-8-channel
+        surround processing (up to 7.1) preserving 360-degree imaging and LFE phase alignment.
         """
         arr = np.asarray(samples, dtype=np.float32)
         if arr.ndim == 1:
@@ -3561,14 +3568,27 @@ class StreamDspEngine:
         if arr.shape[0] == 0:
             return arr.copy() if not in_place else arr
 
-        # Transparent passthrough for 3..8ch surround (5.1/7.1) to preserve LFE & surround balance
+        # Full gain-linked multichannel surround processing for 3..8ch (5.1 / 7.1)
         if orig_channels > 2:
+            if (
+                in_place
+                and arr.flags["C_CONTIGUOUS"]
+                and arr.flags["WRITEABLE"]
+                and arr.dtype == np.float32
+            ):
+                out_sur = arr
+            else:
+                out_sur = np.ascontiguousarray(arr, dtype=np.float32).copy()
             with self._lock:
                 if self._closed:
                     raise RuntimeError("StreamDspEngine has been closed")
-            if in_place and arr.flags["C_CONTIGUOUS"] and arr.flags["WRITEABLE"]:
-                return arr
-            return np.ascontiguousarray(arr, dtype=np.float32).copy()
+                if self._surround is None or self._surround.channels != orig_channels:
+                    from .py_surround import SurroundDspState
+
+                    self._surround = SurroundDspState(self.sample_rate, orig_channels, self.config)
+                self._last_used_surround = True
+                self._surround.process_inplace(out_sur)
+            return out_sur
 
         if orig_channels == 1:
             stereo = np.ascontiguousarray(np.repeat(arr, 2, axis=1), dtype=np.float32)
@@ -3585,6 +3605,7 @@ class StreamDspEngine:
         with self._lock:
             if self._closed:
                 raise RuntimeError("StreamDspEngine has been closed")
+            self._last_used_surround = False
             fn = self._final
             process_stereo_f32_kernel(
                 stereo,
@@ -3717,22 +3738,16 @@ class StreamDspEngine:
         if not data:
             return b""
         fmt = pcm_format.lower()
-        # Transparent passthrough for 3..8ch surround (5.1/7.1) preserving exact frame alignment
-        if channels > 2:
-            with self._lock:
-                if self._closed:
-                    raise RuntimeError("StreamDspEngine has been closed")
-            from .pcm import bytes_per_sample
-
-            fb = bytes_per_sample(fmt) * channels
-            usable = (len(data) // fb) * fb
-            return data[:usable]
-
-        if fmt in ("f32le", "pcm_f32le") and channels == 2:
-            frames = len(data) // 8
+        if fmt in ("f32le", "pcm_f32le") and channels >= 2:
+            frame_bytes = 4 * channels
+            frames = len(data) // frame_bytes
             if frames == 0:
                 return b""
-            arr = np.frombuffer(data[: frames * 8], dtype="<f4").copy().reshape(frames, 2)
+            arr = (
+                np.frombuffer(data[: frames * frame_bytes], dtype="<f4")
+                .copy()
+                .reshape(frames, channels)
+            )
             self.process_array(arr, in_place=True)
             return arr.tobytes()
 
@@ -3745,6 +3760,8 @@ class StreamDspEngine:
         with self._lock:
             if self._closed:
                 raise RuntimeError("StreamDspEngine has been closed")
+            if self._last_used_surround and self._surround is not None:
+                return self._surround.metrics()
             ps = self._ps
             fs_arr = self._final.f_scalars
             tp_lin = (

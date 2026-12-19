@@ -10,6 +10,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+
 from cixpack_stream_dsp.config import DEFAULT_PRESET
 from cixpack_stream_dsp.ma_adapter import wrap_stream_dsp_stream
 from cixpack_stream_dsp.ma_config import (
@@ -548,16 +549,18 @@ def test_patchers_are_idempotent_on_minimal_fixtures() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("channels", [6, 8])
-async def test_stream_wrapper_passes_through_5_1_and_7_1_surround_untouched(channels: int) -> None:
-    """5.1 (6ch) and 7.1 (8ch) surround streams pass through bit-identically even when DSP is ON."""
+async def test_stream_wrapper_processes_5_1_and_7_1_surround_gain_linked(channels: int) -> None:
+    """5.1 (6ch) and 7.1 (8ch) surround streams receive full gain-linked processing when DSP is ON."""
     mass = _make_mass()
     mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_ENABLED, True)
     mass.config.set_raw_core_config_value(CONF_STREAMS, CONF_STREAM_PRESET, "modern_radio")
 
-    rng = np.random.default_rng(42 + channels)
-    src = (0.2 * rng.standard_normal((1024, channels))).astype(np.float32)
+    sr = 48000
+    t = np.arange(sr // 2, dtype=np.float64) / sr
+    sig = (0.15 * np.sin(2.0 * math.pi * 440.0 * t)).astype(np.float32)
+    src = np.stack([sig * (0.4 + 0.1 * c) for c in range(channels)], axis=1).astype(np.float32)
     raw = encode_pcm(src, "f32le")
-    fmt = _FakeAudioFormat(sample_rate=48000, bit_depth=32, channels=channels)
+    fmt = _FakeAudioFormat(sample_rate=sr, bit_depth=32, channels=channels)
 
     async def source():
         yield raw[: len(raw) // 2]
@@ -566,7 +569,12 @@ async def test_stream_wrapper_passes_through_5_1_and_7_1_surround_untouched(chan
     out = bytearray()
     async for chunk in wrap_stream_dsp_stream(mass, "player_surround", source(), fmt):
         out.extend(chunk)
-    assert bytes(out) == raw
+    assert len(out) == len(raw)
+    assert bytes(out) != raw
+    decoded = decode_pcm(bytes(out), "f32le", channels=channels)
+    assert decoded.shape == src.shape
+    assert np.all(np.isfinite(decoded))
+    assert float(np.max(np.abs(decoded))) <= 1.0
 
 
 @pytest.mark.asyncio

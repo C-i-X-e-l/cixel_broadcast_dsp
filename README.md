@@ -6,7 +6,7 @@ A real-time, **11-stage 7-band stream music processor** overlay for **Music Assi
 
 ## Architecture & 11-Stage Signal Chain
 
-The processor runs **post-crossfade** on the continuous stream (once per source/queue feed, fanning out phase-locked to synced devices, while independent players/streams run concurrently across CPU cores via GIL-free Numba kernels) so crossfade detectors analyze untouched track tails while outgoing fade-outs and incoming tracks are glued seamlessly together without clicks or volume jumps. Mono (`1ch`) and stereo (`2ch`) streams are processed in full; multichannel surround streams (`3ch` up to `7.1 / 8ch`) and unsupported PCM encodings pass through transparently untouched so surround channel balance and LFE are never disturbed.
+The processor runs **post-crossfade** on the continuous stream (once per source/queue feed, fanning out phase-locked to synced devices, while independent players/streams run concurrently across CPU cores via GIL-free Numba kernels) so crossfade detectors analyze untouched track tails while outgoing fade-outs and incoming tracks are glued seamlessly together without clicks or volume jumps. Mono (`1ch`), stereo (`2ch`), and multichannel surround streams (`3ch` up to `7.1 / 8ch`) receive full gain-linked 11-stage processing (preserving 360° bed imaging, ITU-R BS.1770-4 surround weighting, and phase-aligned LFE protection), while unsupported PCM encodings pass through transparently untouched.
 
 1. **Input Trim + 25 Hz Subsonic Filter** — 2nd-order Butterworth high-pass filter strips DC offset and infrasonic rumble.
 2. **4-Stage Allpass Phase Rotator** — makes asymmetrical vocal and horn waveforms symmetrical for 1–3 dB of cleaner loudness headroom without altering tone (toggleable).
