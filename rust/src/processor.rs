@@ -33,48 +33,48 @@ use crate::limiter::{FinalLimiterClipper, FinalStageControls};
 use crate::params::{DspMetrics, DspParams, MeterFrame};
 
 /// Control-rate decimation for slow AGC / multiband / stereo / transient gain computers (~0.08 ms @ 48 kHz).
-const CTRL_DECIM: u32 = 4;
+pub(crate) const CTRL_DECIM: u32 = 4;
 
 /// Number of stereo-managed upper bands (Bands 3..7 -> indices 2..7).
 const NUM_STEREO_BANDS: usize = 5;
 
 /// Compile-time RMS vs peak detector selector per band (Bands 1..3 and 6..7 use 2-pole RMS).
-const LIM_USE_RMS: [bool; NUM_BANDS] = [true, true, true, false, false, true, true];
+pub(crate) const LIM_USE_RMS: [bool; NUM_BANDS] = [true, true, true, false, false, true, true];
 
 /// Per-band crest-factor squared multiplier for RMS peak limiters (Bands 1..2: 2.0, Band 3: 2.4, Bands 6..7: 3.5).
-const LIM_CREST_K: [f64; NUM_BANDS] = [2.0, 2.0, 2.4, 1.0, 1.0, 3.5, 3.5];
+pub(crate) const LIM_CREST_K: [f64; NUM_BANDS] = [2.0, 2.0, 2.4, 1.0, 1.0, 3.5, 3.5];
 
 /// Exact power-domain equivalents for BS.1770 LUFS thresholds (`10^((LUFS + 0.691) / 10)`).
-const LUFS_MINUS_38_PWR: f64 = 0.0001858232279629329;
-const LUFS_MINUS_42_PWR: f64 = 7.3977559507440745e-5;
-const LUFS_PLUS_12_PWR: f64 = 18.58232279629328;
-const REL_GATE_MINUS_4_5_DB_PWR: f64 = 0.35481338923357547;
-const TR_MED_MINUS_48_PWR: f64 = 1.5848931924611141e-5; // 10^(-48/10)
-const TR_SPIKE_HALF_DB_RATIO: f64 = 1.1220184543019633; // 10^(0.5/10)
+pub(crate) const LUFS_MINUS_38_PWR: f64 = 0.0001858232279629329;
+pub(crate) const LUFS_MINUS_42_PWR: f64 = 7.3977559507440745e-5;
+pub(crate) const LUFS_PLUS_12_PWR: f64 = 18.58232279629328;
+pub(crate) const REL_GATE_MINUS_4_5_DB_PWR: f64 = 0.35481338923357547;
+pub(crate) const TR_MED_MINUS_48_PWR: f64 = 1.5848931924611141e-5; // 10^(-48/10)
+pub(crate) const TR_SPIKE_HALF_DB_RATIO: f64 = 1.1220184543019633; // 10^(0.5/10)
 
 #[inline(always)]
-fn db_to_lin(db: f64) -> f64 {
+pub(crate) fn db_to_lin(db: f64) -> f64 {
     db_to_lin_fast(db)
 }
 
 #[inline(always)]
-fn lin_to_db(lin: f64) -> f64 {
+pub(crate) fn lin_to_db(lin: f64) -> f64 {
     lin_to_db_fast(lin)
 }
 
 #[inline(always)]
-fn pwr_to_db(pwr: f64) -> f64 {
+pub(crate) fn pwr_to_db(pwr: f64) -> f64 {
     pwr_to_db_fast(pwr)
 }
 
 #[inline(always)]
-fn one_pole_coeff(fs: f64, tau_sec: f64) -> f64 {
+pub(crate) fn one_pole_coeff(fs: f64, tau_sec: f64) -> f64 {
     (-1.0 / (fs * tau_sec.max(1e-5))).exp()
 }
 
 /// Exact bitwise equality check across all 66 fields of `DspParams` (zero allocation, no UB padding).
 #[inline]
-fn params_bitwise_eq(a: &DspParams, b: &DspParams) -> bool {
+pub(crate) fn params_bitwise_eq(a: &DspParams, b: &DspParams) -> bool {
     a.enabled == b.enabled
         && a.phase_rotator_enabled == b.phase_rotator_enabled
         && a.agc_enabled == b.agc_enabled
@@ -168,7 +168,7 @@ const BAND_BASE_RELEASE_S: [f64; NUM_BANDS] = [0.340, 0.250, 0.190, 0.150, 0.120
 const BAND_RMS_WINDOW_S: [f64; NUM_BANDS] = [0.038, 0.026, 0.018, 0.013, 0.009, 0.007, 0.006];
 
 /// Per-band noise gate threshold offsets relative to `noise_gate_thresh_db` (default -74 dBFS -> -74..-80 dBFS).
-const BAND_NG_REL_DB: [f64; NUM_BANDS] = [0.0, 2.0, 2.0, 2.0, 0.0, -2.0, -6.0];
+pub(crate) const BAND_NG_REL_DB: [f64; NUM_BANDS] = [0.0, 2.0, 2.0, 2.0, 0.0, -2.0, -6.0];
 
 /// Per-band fast peak limiter thresholds relative to nominal target (dB above target).
 /// Bands 1..3 use ripple-free 2-pole RMS detection + 9.0-9.5 dB headroom so bass/low-mid punch
@@ -198,7 +198,7 @@ const R128_RING_BLOCKS: usize = 30; // 30 x 100 ms = 3.0 s Short-Term window
 /// Computes smooth Momentary (400 ms), Short-Term (3.0 s), dual-gated Integrated (-70 LUFS / -10 LU),
 /// and Loudness Range LRA (P95 - P10 with -20 LU relative gate). Heap-boxed on `StreamProcessor`.
 #[derive(Clone, Debug)]
-struct EbuR128Meter {
+pub(crate) struct EbuR128Meter {
     k_shelf: StereoBiquad,
     k_hpf: StereoRlbHighpass,
     mom_pwr_ema: f64,
@@ -227,7 +227,7 @@ struct EbuR128Meter {
 }
 
 impl EbuR128Meter {
-    fn new(fs: f64) -> Self {
+    pub(crate) fn new(fs: f64) -> Self {
         let block_len = (fs * 0.100).round().max(1.0) as usize;
         Self {
             // Exact ITU-R BS.1770-4 K-weighting: tan-prewarped Stage 1 shelf + Stage 2 RLB HPF
@@ -260,7 +260,7 @@ impl EbuR128Meter {
     }
 
     /// Full transport reset: clears K-weighting filters, sliding ring buffer, and long-term histograms.
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.k_shelf.reset();
         self.k_hpf.reset();
         self.mom_pwr_ema = 0.0;
@@ -275,7 +275,7 @@ impl EbuR128Meter {
     }
 
     /// Clears long-term Integrated (I) and Loudness Range (LRA) histograms without disrupting live M/S.
-    fn reset_integrated(&mut self) {
+    pub(crate) fn reset_integrated(&mut self) {
         self.int_counts.fill(0);
         self.int_power_sum.fill(0.0);
         self.int_total_n = 0;
@@ -291,7 +291,7 @@ impl EbuR128Meter {
     }
 
     #[inline(always)]
-    fn flush_denormals(&mut self) {
+    pub(crate) fn flush_denormals(&mut self) {
         self.k_shelf.flush_denormals();
         self.k_hpf.flush_denormals();
         self.mom_pwr_ema = flush_denormal(self.mom_pwr_ema);
@@ -313,7 +313,7 @@ impl EbuR128Meter {
     }
 
     #[inline(always)]
-    fn accumulate_power(&mut self, z: f64) {
+    pub(crate) fn accumulate_power(&mut self, z: f64) {
         self.mom_pwr_ema += self.mom_ema_alpha * (z - self.mom_pwr_ema);
         self.cur_sum += z;
         self.cur_count += 1;
@@ -488,17 +488,17 @@ impl EbuR128Meter {
     }
 
     #[inline(always)]
-    fn momentary_pwr(&self) -> f64 {
+    pub(crate) fn momentary_pwr(&self) -> f64 {
         self.mom_pwr_ema
     }
 
     #[inline(always)]
-    fn momentary_lufs(&self) -> f64 {
+    pub(crate) fn momentary_lufs(&self) -> f64 {
         Self::power_to_lufs(self.mom_pwr_ema)
     }
 
     #[inline(always)]
-    fn short_term_lufs(&self) -> f64 {
+    pub(crate) fn short_term_lufs(&self) -> f64 {
         if self.blocks_filled >= 4 {
             self.short_term_lufs
         } else {
@@ -507,7 +507,7 @@ impl EbuR128Meter {
     }
 
     #[inline(always)]
-    fn control_lufs(&self) -> f64 {
+    pub(crate) fn control_lufs(&self) -> f64 {
         if self.blocks_filled >= 4 {
             self.control_lufs
         } else {
@@ -516,74 +516,74 @@ impl EbuR128Meter {
     }
 
     #[inline(always)]
-    fn integrated_lufs(&self) -> f64 {
+    pub(crate) fn integrated_lufs(&self) -> f64 {
         self.integrated_lufs
     }
 
     #[inline(always)]
-    fn lra_lu(&self) -> f64 {
+    pub(crate) fn lra_lu(&self) -> f64 {
         self.lra_lu
     }
 }
 
 /// Precomputed per-block derived scalars (refreshed every 64 samples).
 #[derive(Clone, Copy, Debug)]
-struct DerivedControls {
-    in_gain_lin: f64,
-    out_gain_pre_lin: f64,
-    out_gain_post_lin: f64,
-    coupling_norm: f64,
-    prog_rel_norm: f64,
-    noise_gate_depth_db: f64,
-    noise_gate_base_db: f64,
-    bass_warmth_norm: f64,
-    bass_impact_norm: f64,
-    bass_punch_norm: f64,
-    transient_restore_norm: f64,
+pub(crate) struct DerivedControls {
+    pub(crate) in_gain_lin: f64,
+    pub(crate) out_gain_pre_lin: f64,
+    pub(crate) out_gain_post_lin: f64,
+    pub(crate) coupling_norm: f64,
+    pub(crate) prog_rel_norm: f64,
+    pub(crate) noise_gate_depth_db: f64,
+    pub(crate) noise_gate_base_db: f64,
+    pub(crate) bass_warmth_norm: f64,
+    pub(crate) bass_impact_norm: f64,
+    pub(crate) bass_punch_norm: f64,
+    pub(crate) transient_restore_norm: f64,
 
     // Stage 5: Two-band dual-threshold AGC
-    agc_target_db: f64,
-    agc_bass_target_db: f64,
-    agc_max_boost_db: f64,
-    agc_max_cut_db: f64,
-    agc_strength: f64,
-    agc_bass_coupling: f64,
-    agc_att_in: f64,
-    agc_att_out: f64,
-    agc_rel_in: f64,
-    agc_rel_out: f64,
-    agc_rel_slow_gate: f64,
-    agc_relax_c: f64,
-    agc_persist_ticks: u64,
+    pub(crate) agc_target_db: f64,
+    pub(crate) agc_bass_target_db: f64,
+    pub(crate) agc_max_boost_db: f64,
+    pub(crate) agc_max_cut_db: f64,
+    pub(crate) agc_strength: f64,
+    pub(crate) agc_bass_coupling: f64,
+    pub(crate) agc_att_in: f64,
+    pub(crate) agc_att_out: f64,
+    pub(crate) agc_rel_in: f64,
+    pub(crate) agc_rel_out: f64,
+    pub(crate) agc_rel_slow_gate: f64,
+    pub(crate) agc_relax_c: f64,
+    pub(crate) agc_persist_ticks: u64,
 
     // Stage 7: Pre-multiband WB1 progressive glue
-    wb1_norm: f64,
-    wb1_slope: f64,
-    wb1_thresh_db: f64,
-    wb1_thresh_pwr: f64,
-    wb1_max_cut_db: f64,
-    wb1_att_c: f64,
-    wb1_rel_c_base: f64,
-    wb1_rel_c_fast: f64,
-    wb1_makeup_lin: f64,
+    pub(crate) wb1_norm: f64,
+    pub(crate) wb1_slope: f64,
+    pub(crate) wb1_thresh_db: f64,
+    pub(crate) wb1_thresh_pwr: f64,
+    pub(crate) wb1_max_cut_db: f64,
+    pub(crate) wb1_att_c: f64,
+    pub(crate) wb1_rel_c_base: f64,
+    pub(crate) wb1_rel_c_fast: f64,
+    pub(crate) wb1_makeup_lin: f64,
 
     // Stage 8: Multiband dynamics
-    mb_slope: f64,
-    mb_up_limit: f64,
-    mb_max_cut_db: f64,
-    mb_att_c: [f64; NUM_BANDS],
-    mb_rel_c_base: [f64; NUM_BANDS],
-    mb_rel_c_fast: [f64; NUM_BANDS],
-    mb_up_rel_c: f64,
-    mb_target_db: [f64; NUM_BANDS],
-    mb_lim_thresh_lin: [f64; NUM_BANDS],
-    mb_lim_pwr_thresh: [f64; NUM_BANDS],
-    mb_lim_thresh_div_sqrt_k: [f64; NUM_BANDS],
-    mb_eff_lim_att_alpha: [f64; NUM_BANDS],
-    mb_eff_lim_rel_alpha: [f64; NUM_BANDS],
-    band_post_trim_lin: [f64; NUM_BANDS],
-    band_audition_target: [f64; NUM_BANDS],
-    makeup_lin: f64,
+    pub(crate) mb_slope: f64,
+    pub(crate) mb_up_limit: f64,
+    pub(crate) mb_max_cut_db: f64,
+    pub(crate) mb_att_c: [f64; NUM_BANDS],
+    pub(crate) mb_rel_c_base: [f64; NUM_BANDS],
+    pub(crate) mb_rel_c_fast: [f64; NUM_BANDS],
+    pub(crate) mb_up_rel_c: f64,
+    pub(crate) mb_target_db: [f64; NUM_BANDS],
+    pub(crate) mb_lim_thresh_lin: [f64; NUM_BANDS],
+    pub(crate) mb_lim_pwr_thresh: [f64; NUM_BANDS],
+    pub(crate) mb_lim_thresh_div_sqrt_k: [f64; NUM_BANDS],
+    pub(crate) mb_eff_lim_att_alpha: [f64; NUM_BANDS],
+    pub(crate) mb_eff_lim_rel_alpha: [f64; NUM_BANDS],
+    pub(crate) band_post_trim_lin: [f64; NUM_BANDS],
+    pub(crate) band_audition_target: [f64; NUM_BANDS],
+    pub(crate) makeup_lin: f64,
 
     // Stage 8b: Multiband adaptive target-width stereo (Bands 3..7)
     stereo_enabled: bool,
@@ -594,27 +594,27 @@ struct DerivedControls {
     stereo_max_gain: f64,
 
     // Stage 8c: High-frequency De-Harsh speed overrides on Bands 6 & 7
-    deharsh_enabled: bool,
+    pub(crate) deharsh_enabled: bool,
 
     // Stage 9: Post-multiband wideband glue / density (WB2)
-    glue_norm: f64,
-    glue_slope: f64,
-    glue_thresh_db: f64,
-    glue_thresh_pwr: f64,
-    glue_max_cut_db: f64,
-    glue_att_c: f64,
-    glue_rel_c_base: f64,
-    glue_rel_c_fast: f64,
-    glue_makeup_lin: f64,
+    pub(crate) glue_norm: f64,
+    pub(crate) glue_slope: f64,
+    pub(crate) glue_thresh_db: f64,
+    pub(crate) glue_thresh_pwr: f64,
+    pub(crate) glue_max_cut_db: f64,
+    pub(crate) glue_att_c: f64,
+    pub(crate) glue_rel_c_base: f64,
+    pub(crate) glue_rel_c_fast: f64,
+    pub(crate) glue_makeup_lin: f64,
 
     // Stages 10 & 11: Split-band distortion-controlled final clipper + ceiling-tied bass clipper + 5 ms TP limiter
-    final_ctrl: FinalStageControls,
+    pub(crate) final_ctrl: FinalStageControls,
 }
 
 /// Zero gated numeric section parameters when their section toggles are disabled.
 /// Used both at construction (preventing startup EQ/treble surges) and as slew targets
 /// (allowing section toggles to crossfade smoothly over 25 ms with zero audio pops).
-fn effective_section_targets(mut p: DspParams) -> DspParams {
+pub(crate) fn effective_section_targets(mut p: DspParams) -> DspParams {
     let mb_on = p.multiband_enabled != 0;
     let dens_on = mb_on && p.density_enabled != 0;
     let punch_on = mb_on && p.punch_enabled != 0;
@@ -661,7 +661,7 @@ fn effective_section_targets(mut p: DspParams) -> DspParams {
 }
 
 impl DerivedControls {
-    fn compute(fs: f64, p: &DspParams) -> Self {
+    pub(crate) fn compute(fs: f64, p: &DspParams) -> Self {
         let ctrl_fs = fs / CTRL_DECIM as f64;
         // All gated numeric fields are already smoothly slewed toward 0.0 in `smooth_params`
         // whenever a section toggle is OFF — reading them directly guarantees click-free fades!
@@ -968,24 +968,24 @@ impl DerivedControls {
 
 /// Stage 4: Pre-AGC 3-band crest-aware dynamic transient restorer (source restoration).
 #[derive(Clone, Copy, Debug)]
-struct TransientBandState {
-    fast_sq: f64,
-    med_sq: f64,
-    long_rms_sq: f64,
-    peak_env: f64,
-    boost_db: f64,
-    gain_lin: f64,
-    gain_lin_step: f64,
-    fast_alpha: f64,
-    med_alpha: f64,
-    long_alpha: f64,
-    peak_rel_c: f64,
-    att_c: f64,
-    rel_c: f64,
+pub(crate) struct TransientBandState {
+    pub(crate) fast_sq: f64,
+    pub(crate) med_sq: f64,
+    pub(crate) long_rms_sq: f64,
+    pub(crate) peak_env: f64,
+    pub(crate) boost_db: f64,
+    pub(crate) gain_lin: f64,
+    pub(crate) gain_lin_step: f64,
+    pub(crate) fast_alpha: f64,
+    pub(crate) med_alpha: f64,
+    pub(crate) long_alpha: f64,
+    pub(crate) peak_rel_c: f64,
+    pub(crate) att_c: f64,
+    pub(crate) rel_c: f64,
 }
 
 impl TransientBandState {
-    fn new(fs: f64, fast_s: f64, med_s: f64, rel_s: f64) -> Self {
+    pub(crate) fn new(fs: f64, fast_s: f64, med_s: f64, rel_s: f64) -> Self {
         let ctrl_fs = fs / CTRL_DECIM as f64;
         Self {
             fast_sq: 1e-8,
@@ -1004,7 +1004,7 @@ impl TransientBandState {
         }
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.fast_sq = 1e-8;
         self.med_sq = 1e-8;
         self.long_rms_sq = 1e-6;
@@ -1054,7 +1054,7 @@ impl BassTransientUnit {
     }
 
     #[inline(always)]
-    fn flush_denormals(&mut self) {
+    pub(crate) fn flush_denormals(&mut self) {
         self.hpf.flush_denormals();
         self.lpf.flush_denormals();
         self.fast_sq = flush_denormal(self.fast_sq);
@@ -1101,22 +1101,22 @@ impl BassTransientUnit {
 
 /// Per-band dynamics state.
 #[derive(Clone, Copy, Debug)]
-struct BandState {
-    rms_sq: f64,
-    comp_gain_db: f64,
-    gate_gain_db: f64,
-    comp_gain_lin: f64,
-    comp_gain_lin_step: f64,
-    lim_gain: f64,
-    audition_gain: f64,
-    lim_pwr1: f64,
-    lim_pwr2: f64,
-    lim_pwr_alpha: f64,
-    rms_alpha: f64,
+pub(crate) struct BandState {
+    pub(crate) rms_sq: f64,
+    pub(crate) comp_gain_db: f64,
+    pub(crate) gate_gain_db: f64,
+    pub(crate) comp_gain_lin: f64,
+    pub(crate) comp_gain_lin_step: f64,
+    pub(crate) lim_gain: f64,
+    pub(crate) audition_gain: f64,
+    pub(crate) lim_pwr1: f64,
+    pub(crate) lim_pwr2: f64,
+    pub(crate) lim_pwr_alpha: f64,
+    pub(crate) rms_alpha: f64,
 }
 
 impl BandState {
-    fn new(fs: f64, band_idx: usize) -> Self {
+    pub(crate) fn new(fs: f64, band_idx: usize) -> Self {
         // Bands 1..3 (< 400 Hz, customizable down to 85 Hz) use a smooth 2-pole cascaded RMS detector
         // so bass & low-mid waves are never half-cycle rectified into 500 Hz buzzing/fuzz harmonics.
         // Bands 6 & 7 (3.5-20 kHz) use a fast 2.2 ms 2-pole RMS detector (CCIF 19+20 kHz IMD < -90 dB).
@@ -1141,7 +1141,7 @@ impl BandState {
         }
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.rms_sq = 0.0;
         self.comp_gain_db = 0.0;
         self.gate_gain_db = 0.0;

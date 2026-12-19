@@ -22,22 +22,22 @@ use crate::biquad::{
 };
 use crate::fastmath::{fast_clamp, fast_max, fast_min};
 
-const MAX_LOOKAHEAD_SAMPLES: usize = 1024;
+pub(crate) const MAX_LOOKAHEAD_SAMPLES: usize = 1024;
 
 // Stage 1 (1x <-> 2x) half-band FIR: 95 taps (M = 47, 24 non-zero symmetric odd pairs + center 0.5)
-const HB1_HALF: usize = 47;
-const HB1_PAIRS: usize = 24;
-const HB1_N: usize = 64;
-const HB1_N2: usize = 2 * HB1_N;
+pub(crate) const HB1_HALF: usize = 47;
+pub(crate) const HB1_PAIRS: usize = 24;
+pub(crate) const HB1_N: usize = 64;
+pub(crate) const HB1_N2: usize = 2 * HB1_N;
 // Oversampler4xClipper::up1 holds 128 mirrored frames for both normal 4x mode and collapsed h_noop / wakeup replay
 const HB1_UP_N: usize = 128;
 const HB1_UP_N2: usize = 2 * HB1_UP_N;
 
 // Stage 2 (2x <-> 4x) half-band FIR: 31 taps (M = 15, 8 non-zero symmetric odd pairs + center 0.5)
-const HB2_HALF: usize = 15;
-const HB2_PAIRS: usize = 8;
-const HB2_N: usize = 16;
-const HB2_N2: usize = 2 * HB2_N;
+pub(crate) const HB2_HALF: usize = 15;
+pub(crate) const HB2_PAIRS: usize = 8;
+pub(crate) const HB2_N: usize = 16;
+pub(crate) const HB2_N2: usize = 2 * HB2_N;
 
 /// Exact integer 1x sample group delay of `Oversampler4xClipper` (2*HB1_PAIRS + HB2_PAIRS - 1 = 55).
 pub const OVERSAMPLER_4X_DELAY: usize = 55;
@@ -49,22 +49,22 @@ pub const OVERSAMPLER_2X_DELAY: usize = 15;
 const H_NOOP_WINGS: usize = 48;
 
 // Linear-phase symmetric FIR harmonic filters for Band LM (79 taps -> 39 delay) & Band HM (31 taps -> 15 delay)
-const LM_FIR_HALF: usize = 39;
-const LM_FIR_N: usize = 128;
-const LM_FIR_N2: usize = 2 * LM_FIR_N;
+pub(crate) const LM_FIR_HALF: usize = 39;
+pub(crate) const LM_FIR_N: usize = 128;
+pub(crate) const LM_FIR_N2: usize = 2 * LM_FIR_N;
 
-const HM_FIR_HALF: usize = 15;
-const HM_FIR_N: usize = 32;
-const HM_FIR_N2: usize = 2 * HM_FIR_N;
+pub(crate) const HM_FIR_HALF: usize = 15;
+pub(crate) const HM_FIR_N: usize = 32;
+pub(crate) const HM_FIR_N2: usize = 2 * HM_FIR_N;
 
 /// Exact integer 1x sample group delay across all 4 split-band clippers + linear-phase harmonic FIRs (55 + 15 = 70).
-const STAGE6_ALIGN_DELAY: usize = OVERSAMPLER_4X_DELAY + HM_FIR_HALF;
+pub(crate) const STAGE6_ALIGN_DELAY: usize = OVERSAMPLER_4X_DELAY + HM_FIR_HALF;
 
 const ALIGN_DELAY_BUF: usize = 128;
 const ALIGN_DELAY_MASK: usize = ALIGN_DELAY_BUF - 1;
 
 #[inline]
-fn boxed_zero_stereo<const N: usize>() -> Box<[[f64; 2]; N]> {
+pub(crate) fn boxed_zero_stereo<const N: usize>() -> Box<[[f64; 2]; N]> {
     vec![[0.0_f64; 2]; N]
         .into_boxed_slice()
         .try_into()
@@ -72,7 +72,7 @@ fn boxed_zero_stereo<const N: usize>() -> Box<[[f64; 2]; N]> {
 }
 
 #[inline]
-fn boxed_zero_f64<const N: usize>() -> Box<[f64; N]> {
+pub(crate) fn boxed_zero_f64<const N: usize>() -> Box<[f64; N]> {
     vec![0.0_f64; N]
         .into_boxed_slice()
         .try_into()
@@ -95,7 +95,7 @@ fn bessel_i0(x: f64) -> f64 {
 }
 
 /// Design symmetric odd-tap coefficients for a Kaiser-windowed half-band FIR (cutoff = 0.25).
-fn build_halfband_pairs<const PAIRS: usize>(half_len: usize, beta: f64) -> [f64; PAIRS] {
+pub(crate) fn build_halfband_pairs<const PAIRS: usize>(half_len: usize, beta: f64) -> [f64; PAIRS] {
     let mut coeffs = [0.0_f64; PAIRS];
     let denom = bessel_i0(beta);
     let mut half_sum = 0.0_f64;
@@ -168,14 +168,14 @@ fn sym_dot_4x<const PAIRS: usize>(
 
 /// Stereo 2x half-band upsampler (1 sample in -> 2 samples out, flat passband)
 /// using a mirrored interleaved stereo ring buffer (`N2 = 2 * N`, power-of-2 `N >= 2 * PAIRS`).
-struct HalfBandUp2x<const PAIRS: usize, const N: usize, const N2: usize> {
+pub(crate) struct HalfBandUp2x<const PAIRS: usize, const N: usize, const N2: usize> {
     coeffs2: [f64; PAIRS],
     hist: Box<[[f64; 2]; N2]>,
     idx: usize,
 }
 
 impl<const PAIRS: usize, const N: usize, const N2: usize> HalfBandUp2x<PAIRS, N, N2> {
-    fn new(pairs: [f64; PAIRS]) -> Self {
+    pub(crate) fn new(pairs: [f64; PAIRS]) -> Self {
         debug_assert!(N.is_power_of_two() && N >= 2 * PAIRS && N2 == 2 * N);
         let mut coeffs2 = pairs;
         for c in &mut coeffs2 {
@@ -188,7 +188,7 @@ impl<const PAIRS: usize, const N: usize, const N2: usize> HalfBandUp2x<PAIRS, N,
         }
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.hist.fill([0.0, 0.0]);
         self.idx = 0;
     }
@@ -220,14 +220,14 @@ impl<const PAIRS: usize, const N: usize, const N2: usize> HalfBandUp2x<PAIRS, N,
     }
 
     #[inline(always)]
-    fn process(&mut self, l: f64, r: f64) -> [[f64; 2]; 2] {
+    pub(crate) fn process(&mut self, l: f64, r: f64) -> [[f64; 2]; 2] {
         let pos = self.push_only(l, r);
         self.eval_at(pos)
     }
 
     /// Fused 2-sample upsample (`[s0, s1]` -> 4 stereo frames), keeping `coeffs2` and `idx` in registers.
     #[inline(always)]
-    fn process_pair(&mut self, s0: [f64; 2], s1: [f64; 2]) -> [[f64; 2]; 4] {
+    pub(crate) fn process_pair(&mut self, s0: [f64; 2], s1: [f64; 2]) -> [[f64; 2]; 4] {
         let coeffs = self.coeffs2;
         let mask = N - 1;
 
@@ -684,14 +684,14 @@ impl Oversampler4xClipper {
 }
 
 /// Fixed integer stereo delay line used to phase-align all 4 bands to exact Stage-6 latency.
-struct FixedStereoDelay {
+pub(crate) struct FixedStereoDelay {
     buf: Box<[[f64; 2]; ALIGN_DELAY_BUF]>,
     delay: usize,
     idx: usize,
 }
 
 impl FixedStereoDelay {
-    fn new(delay: usize) -> Self {
+    pub(crate) fn new(delay: usize) -> Self {
         Self {
             buf: boxed_zero_stereo::<ALIGN_DELAY_BUF>(),
             delay: delay.min(ALIGN_DELAY_BUF - 1),
@@ -699,13 +699,13 @@ impl FixedStereoDelay {
         }
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.buf.fill([0.0, 0.0]);
         self.idx = 0;
     }
 
     #[inline(always)]
-    fn process(&mut self, l: f64, r: f64) -> (f64, f64) {
+    pub(crate) fn process(&mut self, l: f64, r: f64) -> (f64, f64) {
         let cur = self.idx;
         self.buf[cur] = [l, r];
         let r_idx = cur.wrapping_sub(self.delay) & ALIGN_DELAY_MASK;
@@ -716,7 +716,7 @@ impl FixedStereoDelay {
 
     /// Push `[l, r]` and read both the primary tap (`self.delay`) and a second tap (`delay2`).
     #[inline(always)]
-    fn process_dual_tap(&mut self, l: f64, r: f64, delay2: usize) -> ((f64, f64), (f64, f64)) {
+    pub(crate) fn process_dual_tap(&mut self, l: f64, r: f64, delay2: usize) -> ((f64, f64), (f64, f64)) {
         let cur = self.idx;
         self.buf[cur] = [l, r];
         let r1 = cur.wrapping_sub(self.delay) & ALIGN_DELAY_MASK;
@@ -729,7 +729,7 @@ impl FixedStereoDelay {
 
     /// Read the `back`-th most recently pushed sample (`back = 1` is the previous pushed frame).
     #[inline(always)]
-    fn read_recent(&self, back: usize) -> [f64; 2] {
+    pub(crate) fn read_recent(&self, back: usize) -> [f64; 2] {
         self.buf[self.idx.wrapping_sub(back) & ALIGN_DELAY_MASK]
     }
 }
@@ -740,7 +740,7 @@ impl FixedStereoDelay {
 /// Used on split-band clipper residuals (`dry_delayed + FIR_LPF(clipped - dry)`) so passband peaks
 /// experience exact 0.000-degree phase alignment (true clipping, never IIR phase-inversion expansion)
 /// while suppressing upper clipping harmonics by 45-60 dB.
-struct LinearPhaseFirLpf<const HALF: usize, const N: usize, const N2: usize> {
+pub(crate) struct LinearPhaseFirLpf<const HALF: usize, const N: usize, const N2: usize> {
     c0: f64,
     wings: [f64; HALF],
     hist: Box<[[f64; 2]; N2]>,
@@ -750,7 +750,7 @@ struct LinearPhaseFirLpf<const HALF: usize, const N: usize, const N2: usize> {
 }
 
 impl<const HALF: usize, const N: usize, const N2: usize> LinearPhaseFirLpf<HALF, N, N2> {
-    fn new(fs: f64, cutoff_hz: f64, beta: f64) -> Self {
+    pub(crate) fn new(fs: f64, cutoff_hz: f64, beta: f64) -> Self {
         debug_assert!(N.is_power_of_two() && N >= 2 * HALF + 1 && N2 == 2 * N);
         let fn_norm = (cutoff_hz / fs.max(8000.0)).clamp(0.015, 0.42);
         let denom = bessel_i0(beta);
@@ -781,7 +781,7 @@ impl<const HALF: usize, const N: usize, const N2: usize> LinearPhaseFirLpf<HALF,
         }
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.hist.fill([0.0, 0.0]);
         self.idx = 0;
         self.active_remaining = 0;
@@ -789,7 +789,7 @@ impl<const HALF: usize, const N: usize, const N2: usize> LinearPhaseFirLpf<HALF,
     }
 
     #[inline(always)]
-    fn process(&mut self, l: f64, r: f64) -> (f64, f64) {
+    pub(crate) fn process(&mut self, l: f64, r: f64) -> (f64, f64) {
         if l == 0.0 && r == 0.0 {
             if self.active_remaining == 0 {
                 if self.dirty {
@@ -823,7 +823,7 @@ impl<const HALF: usize, const N: usize, const N2: usize> LinearPhaseFirLpf<HALF,
 
 /// O(1) sliding-window moving-average (boxcar FIR) with exact periodic re-summation
 /// and unity-gain fast path.
-struct BoxcarSmoother {
+pub(crate) struct BoxcarSmoother {
     buf: Box<[f64; MAX_LOOKAHEAD_SAMPLES]>,
     len: usize,
     idx: usize,
@@ -834,7 +834,7 @@ struct BoxcarSmoother {
 }
 
 impl BoxcarSmoother {
-    fn new(len: usize, init_val: f64) -> Self {
+    pub(crate) fn new(len: usize, init_val: f64) -> Self {
         let len = len.clamp(1, MAX_LOOKAHEAD_SAMPLES - 1);
         let mut buf = boxed_zero_f64::<MAX_LOOKAHEAD_SAMPLES>();
         buf[..len].fill(init_val);
@@ -849,7 +849,7 @@ impl BoxcarSmoother {
         }
     }
 
-    fn reset(&mut self, init_val: f64) {
+    pub(crate) fn reset(&mut self, init_val: f64) {
         self.buf[..self.len].fill(init_val);
         self.idx = 0;
         self.sum = init_val * (self.len as f64);
@@ -858,12 +858,12 @@ impl BoxcarSmoother {
     }
 
     #[inline(always)]
-    fn is_unity(&self) -> bool {
+    pub(crate) fn is_unity(&self) -> bool {
         self.non_unity_rem == 0
     }
 
     #[inline(always)]
-    fn process(&mut self, x: f64) -> f64 {
+    pub(crate) fn process(&mut self, x: f64) -> f64 {
         if x == 1.0 && self.non_unity_rem == 0 {
             return 1.0;
         }

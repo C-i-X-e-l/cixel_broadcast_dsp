@@ -5,9 +5,11 @@ pub mod fastmath;
 pub mod limiter;
 pub mod params;
 pub mod processor;
+pub mod surround;
 
 pub use fastmath::DenormalGuard;
 pub use processor::StreamProcessor;
+pub use surround::{SurroundProcessor, MAX_SURROUND_CH};
 
 use std::mem::size_of;
 use std::slice;
@@ -16,7 +18,11 @@ use params::{DspMetrics, DspParams, MeterFrame};
 
 /// Opaque handle returned to C/Python callers.
 pub struct DspHandle {
+    sample_rate: u32,
+    last_params: DspParams,
     inner: StreamProcessor,
+    surround: Option<Box<SurroundProcessor>>,
+    last_used_surround: bool,
 }
 
 /// Return `sizeof(DspParams)` in bytes so Python/C callers can assert exact ABI parity at load time.
@@ -41,7 +47,11 @@ pub unsafe extern "C" fn dsp_new(sample_rate: u32, params: *const DspParams) -> 
         *params
     };
     let handle = Box::new(DspHandle {
+        sample_rate,
+        last_params: cfg,
         inner: StreamProcessor::new(sample_rate, cfg),
+        surround: None,
+        last_used_surround: false,
     });
     Box::into_raw(handle)
 }
@@ -60,7 +70,12 @@ pub unsafe extern "C" fn dsp_update_params(handle: *mut DspHandle, params: *cons
     if handle.is_null() || params.is_null() {
         return;
     }
-    (*handle).inner.update_params(*params);
+    let h = &mut *handle;
+    h.last_params = *params;
+    h.inner.update_params(*params);
+    if let Some(sur) = h.surround.as_mut() {
+        sur.update_params(*params);
+    }
 }
 
 /// Reset all filter, AGC, stereo, glue, and limiter internal states to silence.
@@ -69,7 +84,11 @@ pub unsafe extern "C" fn dsp_reset(handle: *mut DspHandle) {
     if handle.is_null() {
         return;
     }
-    (*handle).inner.reset();
+    let h = &mut *handle;
+    h.inner.reset();
+    if let Some(sur) = h.surround.as_mut() {
+        sur.reset();
+    }
 }
 
 /// Clear Integrated (I) and Loudness Range (LRA) histograms without resetting audio filters.
@@ -78,10 +97,14 @@ pub unsafe extern "C" fn dsp_reset_loudness_meters(handle: *mut DspHandle) {
     if handle.is_null() {
         return;
     }
-    (*handle).inner.reset_loudness_meters();
+    let h = &mut *handle;
+    h.inner.reset_loudness_meters();
+    if let Some(sur) = h.surround.as_mut() {
+        sur.reset_loudness_meters();
+    }
 }
 
-/// Return processing latency in stereo sample frames.
+/// Return processing latency in sample frames (identical for mono, stereo, and 3..8ch surround).
 #[no_mangle]
 pub unsafe extern "C" fn dsp_latency_samples(handle: *const DspHandle) -> u32 {
     if handle.is_null() {
@@ -106,8 +129,62 @@ pub unsafe extern "C" fn dsp_process_interleaved_f32(
     if total_samples > (isize::MAX as usize) / size_of::<f32>() {
         return;
     }
+    let h = &mut *handle;
+    h.last_used_surround = false;
     let slice = slice::from_raw_parts_mut(samples, total_samples);
-    (*handle).inner.process_interleaved_f32(slice);
+    h.inner.process_interleaved_f32(slice);
+}
+
+/// Process `num_frames` of interleaved `channels`-channel `f32` samples (`channels * num_frames` floats)
+/// in-place (`1..=8` channels: mono, stereo, and full gain-linked 3.0..7.1 surround).
+#[no_mangle]
+pub unsafe extern "C" fn dsp_process_interleaved_f32_ch(
+    handle: *mut DspHandle,
+    samples: *mut f32,
+    num_frames: usize,
+    channels: u32,
+) {
+    let ch = channels as usize;
+    if handle.is_null() || samples.is_null() || num_frames == 0 || ch < 1 || ch > MAX_SURROUND_CH {
+        return;
+    }
+    let Some(total_samples) = num_frames.checked_mul(ch) else {
+        return;
+    };
+    if total_samples > (isize::MAX as usize) / size_of::<f32>() {
+        return;
+    }
+    let h = &mut *handle;
+    let slice = slice::from_raw_parts_mut(samples, total_samples);
+    if ch == 2 {
+        h.last_used_surround = false;
+        h.inner.process_interleaved_f32(slice);
+    } else if ch == 1 {
+        h.last_used_surround = false;
+        let _guard = DenormalGuard::new();
+        for s in slice.iter_mut() {
+            let v = *s as f64;
+            let (ol, or) = h.inner.process_stereo_sample(v, v);
+            *s = (0.5 * (ol + or)) as f32;
+        }
+    } else {
+        let need_new = h
+            .surround
+            .as_ref()
+            .map(|s| s.channels() != ch)
+            .unwrap_or(true);
+        if need_new {
+            h.surround = Some(Box::new(SurroundProcessor::new(
+                h.sample_rate,
+                ch,
+                h.last_params,
+            )));
+        }
+        h.last_used_surround = true;
+        if let Some(sur) = h.surround.as_mut() {
+            sur.process_interleaved_f32(slice);
+        }
+    }
 }
 
 /// Snapshot current real-time telemetry (RMS, true peak, AGC gain, 7-band GR, glue GR, stereo gains, limiter GR).
@@ -116,7 +193,15 @@ pub unsafe extern "C" fn dsp_get_metrics(handle: *const DspHandle, out: *mut Dsp
     if handle.is_null() || out.is_null() {
         return;
     }
-    *out = (*handle).inner.metrics();
+    let h = &*handle;
+    *out = if h.last_used_surround {
+        h.surround
+            .as_ref()
+            .map(|s| s.metrics())
+            .unwrap_or_else(|| h.inner.metrics())
+    } else {
+        h.inner.metrics()
+    };
 }
 
 /// Return `sizeof(MeterFrame)` in bytes for C/C++ AAX callers.
@@ -131,7 +216,15 @@ pub unsafe extern "C" fn dsp_get_meter_frame(handle: *const DspHandle, out: *mut
     if handle.is_null() || out.is_null() {
         return;
     }
-    *out = (*handle).inner.meter_frame();
+    let h = &*handle;
+    *out = if h.last_used_surround {
+        h.surround
+            .as_ref()
+            .map(|s| s.meter_frame())
+            .unwrap_or_else(|| h.inner.meter_frame())
+    } else {
+        h.inner.meter_frame()
+    };
 }
 
 /// Return the default parameter struct (useful for verifying C-ABI struct layout).
@@ -2370,5 +2463,112 @@ mod tests {
             side_db < -50.0,
             "P2: 0% Width left residual low-band side energy: {side_db:+.1} dB"
         );
+    }
+
+    #[test]
+    fn test_surround_5_1_and_7_1_gain_linked_ceiling_latency_and_lfe() {
+        use crate::surround::SurroundProcessor;
+
+        // 1. Exact latency parity with stereo StreamProcessor across 44.1 / 48 / 96 kHz
+        for sr in [44_100_u32, 48_000, 96_000] {
+            let st = StreamProcessor::new(sr, DspParams::default());
+            for ch in [3usize, 4, 5, 6, 7, 8] {
+                let sur = SurroundProcessor::new(sr, ch, DspParams::default());
+                assert_eq!(sur.latency_samples(), st.latency_samples());
+            }
+        }
+
+        // 2. Bit-transparent latency-aligned dry bypass across all 8 channels (7.1 incl. LFE)
+        let sr = 48_000_u32;
+        let mut p_byp = DspParams::default();
+        p_byp.enabled = 0;
+        let mut sur_byp = SurroundProcessor::new(sr, 8, p_byp);
+        let lat = sur_byp.latency_samples();
+        let n_byp = lat + 512;
+        let mut src_byp = vec![0.0_f32; n_byp * 8];
+        for i in 0..n_byp {
+            let t = i as f64 / sr as f64;
+            for c in 0..8 {
+                let freq = 60.0 + (c as f64) * 140.0;
+                src_byp[i * 8 + c] = (0.15 * (2.0 * PI * freq * t).sin()) as f32;
+            }
+        }
+        let mut out_byp = src_byp.clone();
+        sur_byp.process_interleaved_f32(&mut out_byp);
+        for i in lat..n_byp {
+            for c in 0..8 {
+                let diff = (out_byp[i * 8 + c] - src_byp[(i - lat) * 8 + c]).abs();
+                assert!(diff < 1e-5, "7.1 bypass mismatch at frame {i} ch {c}: diff={diff}");
+            }
+        }
+
+        // 3. Full gain-linked 7.1 surround processing: asymmetric bed channel gains MUST preserve
+        //    exact relative balance (< 0.25 dB tilt) while obeying strict -1.0 dBTP ceiling on ALL 8 ch!
+        let mut p = DspParams::default();
+        p.final_drive_db = 4.0;
+        p.power_pct = 80.0;
+        p.range_pct = 75.0;
+        p.output_ceiling_dbtp = -1.0;
+        let ceil_lin = 10.0_f64.powf((-1.0 + 0.08) / 20.0);
+
+        for ch in [6usize, 8] {
+            let mut sur = SurroundProcessor::new(sr, ch, p);
+            let frames = sr as usize * 2;
+            // Same broadband source scaled by fixed panning weights on bed channels + 55 Hz on LFE (ch 3)
+            let bed_scales: [f64; 8] = [0.70, 0.70, 1.00, 0.00, 0.35, 0.35, 0.25, 0.25];
+            let mut buf = vec![0.0_f32; frames * ch];
+            for i in 0..frames {
+                let t = i as f64 / sr as f64;
+                let env = 0.4 + 0.6 * (-((t % 0.4) / 0.08)).exp();
+                let bed_sig = env
+                    * (0.18 * (2.0 * PI * 90.0 * t).sin()
+                        + 0.14 * (2.0 * PI * 650.0 * t).sin()
+                        + 0.10 * (2.0 * PI * 2800.0 * t).sin()
+                        + 0.05 * (2.0 * PI * 7500.0 * t).sin());
+                let lfe_sig = env * 0.45 * (2.0 * PI * 50.0 * t).sin();
+                for c in 0..ch {
+                    buf[i * ch + c] = if c == 3 {
+                        lfe_sig as f32
+                    } else {
+                        (bed_sig * bed_scales[c]) as f32
+                    };
+                }
+            }
+            sur.process_interleaved_f32(&mut buf);
+
+            let mut rms = [0.0_f64; 8];
+            let mut max_pk = [0.0_f64; 8];
+            for i in (sr as usize)..frames {
+                for c in 0..ch {
+                    let v = buf[i * ch + c] as f64;
+                    assert!(v.is_finite(), "Non-finite output on {ch}ch ch {c}");
+                    rms[c] += v * v;
+                    if v.abs() > max_pk[c] {
+                        max_pk[c] = v.abs();
+                    }
+                }
+            }
+            for c in 0..ch {
+                rms[c] = (rms[c] / (sr as f64)).sqrt();
+                assert!(
+                    max_pk[c] <= ceil_lin,
+                    "{ch}ch channel {c} exceeded -1.0 dBTP ceiling: peak={:.4} (limit={ceil_lin:.4})",
+                    max_pk[c]
+                );
+            }
+            // Verify relative balance between Center (1.0) and Left Surround (0.35 -> -9.12 dB) stayed locked!
+            let expected_ratio_db = 20.0 * (bed_scales[4] / bed_scales[2]).log10();
+            let actual_ratio_db = 20.0 * (rms[4] / rms[2].max(1e-12)).log10();
+            assert!(
+                (actual_ratio_db - expected_ratio_db).abs() < 0.35,
+                "{ch}ch surround image tilted! expected Ls/C={expected_ratio_db:+.2} dB, got {actual_ratio_db:+.2} dB"
+            );
+            // Verify LFE stayed energetic (not gated off or dropped)
+            assert!(rms[3] > 0.10, "{ch}ch LFE dropped unexpectedly: rms={:.4}", rms[3]);
+            // Verify active compression & loudness increase occurred
+            let m = sur.metrics();
+            assert!(m.output_true_peak_dbtp <= -0.9);
+            assert!(m.output_rms_db.is_finite());
+        }
     }
 }

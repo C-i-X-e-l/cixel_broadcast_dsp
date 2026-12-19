@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import os
 import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Self
 
 import numpy as np
 
@@ -230,6 +232,14 @@ def load_native_library() -> ctypes.CDLL:
         ]
         lib.dsp_process_interleaved_f32.restype = None
 
+        lib.dsp_process_interleaved_f32_ch.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+        ]
+        lib.dsp_process_interleaved_f32_ch.restype = None
+
         lib.dsp_get_metrics.argtypes = [ctypes.c_void_p, ctypes.POINTER(_CDspMetrics)]
         lib.dsp_get_metrics.restype = None
 
@@ -364,8 +374,8 @@ class StreamDspEngine:
         """Process a float32 audio array of shape ``(frames, channels)``.
 
         - ``1ch`` (mono) and ``2ch`` (stereo): full 11-stage 7-band processing.
-        - ``3..8ch`` (up to 7.1 surround): transparent passthrough preserving exact
-          channel count, LFE, and surround imaging balance.
+        - ``3..8ch`` (up to 7.1 surround): full 11-stage gain-linked multichannel surround
+          processing with ITU-R BS.1770-4 bed weighting and phase-aligned LFE handling.
         - ``0ch``, ``>8ch``, or ``ndim > 2``: raises ``ValueError``.
         """
         arr = np.asarray(samples, dtype=np.float32)
@@ -386,12 +396,32 @@ class StreamDspEngine:
             if arr.shape[0] == 0:
                 return arr if (in_place and arr.flags["WRITEABLE"]) else arr.copy()
 
-            # Multichannel surround (3..8ch, up to 7.1): transparent passthrough
-            if orig_channels > 2:
-                return arr if (in_place and arr.flags["WRITEABLE"]) else arr.copy()
-
             if orig_channels == 1:
-                stereo = np.ascontiguousarray(np.repeat(arr, 2, axis=1), dtype=np.float32)
+                work = np.ascontiguousarray(np.repeat(arr, 2, axis=1), dtype=np.float32)
+                frames = work.shape[0]
+                ptr = work.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+                self._lib.dsp_process_interleaved_f32(
+                    ctypes.c_void_p(self._handle),
+                    ptr,
+                    ctypes.c_size_t(frames),
+                )
+            elif orig_channels == 2:
+                if (
+                    in_place
+                    and arr.flags["C_CONTIGUOUS"]
+                    and arr.flags["WRITEABLE"]
+                    and arr.dtype == np.float32
+                ):
+                    work = arr
+                else:
+                    work = np.ascontiguousarray(arr, dtype=np.float32).copy()
+                frames = work.shape[0]
+                ptr = work.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+                self._lib.dsp_process_interleaved_f32(
+                    ctypes.c_void_p(self._handle),
+                    ptr,
+                    ctypes.c_size_t(frames),
+                )
             else:
                 if (
                     in_place
@@ -399,25 +429,25 @@ class StreamDspEngine:
                     and arr.flags["WRITEABLE"]
                     and arr.dtype == np.float32
                 ):
-                    stereo = arr
+                    work = arr
                 else:
-                    stereo = np.ascontiguousarray(arr, dtype=np.float32).copy()
-
-            frames = stereo.shape[0]
-            ptr = stereo.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
-            self._lib.dsp_process_interleaved_f32(
-                ctypes.c_void_p(self._handle),
-                ptr,
-                ctypes.c_size_t(frames),
-            )
+                    work = np.ascontiguousarray(arr, dtype=np.float32).copy()
+                frames = work.shape[0]
+                ptr = work.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+                self._lib.dsp_process_interleaved_f32_ch(
+                    ctypes.c_void_p(self._handle),
+                    ptr,
+                    ctypes.c_size_t(frames),
+                    ctypes.c_uint32(orig_channels),
+                )
 
         if orig_channels == 1:
-            mono = 0.5 * (stereo[:, 0:1] + stereo[:, 1:2])
+            mono = 0.5 * (work[:, 0:1] + work[:, 1:2])
             if in_place and arr.shape[1] == 1 and arr.flags["WRITEABLE"]:
                 arr[:] = mono
                 return arr
             return mono
-        return stereo
+        return work
 
     def process_pcm_bytes(self, data: bytes, pcm_format: str = "f32le", channels: int = 2) -> bytes:
         """Process a chunk of raw interleaved PCM bytes and return processed bytes in the same format."""
@@ -427,17 +457,17 @@ class StreamDspEngine:
             )
         if not data:
             return b""
-        # Multichannel surround (3..8ch, up to 7.1): transparent passthrough
-        if channels > 2:
-            if not self._handle:
-                raise RuntimeError("StreamDspEngine has been closed")
-            return data
         fmt = pcm_format.lower()
-        if fmt in ("f32le", "pcm_f32le") and channels == 2:
-            frames = len(data) // 8
+        if fmt in ("f32le", "pcm_f32le") and channels >= 2:
+            frame_bytes = 4 * channels
+            frames = len(data) // frame_bytes
             if frames == 0:
                 return b""
-            arr = np.frombuffer(data[: frames * 8], dtype="<f4").copy().reshape(frames, 2)
+            arr = (
+                np.frombuffer(data[: frames * frame_bytes], dtype="<f4")
+                .copy()
+                .reshape(frames, channels)
+            )
             self.process_array(arr, in_place=True)
             return arr.tobytes()
 
@@ -476,14 +506,12 @@ class StreamDspEngine:
                 self._handle = None
                 self._lib.dsp_free(ctypes.c_void_p(handle))
 
-    def __enter__(self) -> StreamDspEngine:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *args: object) -> None:
         self.close()
 
     def __del__(self) -> None:
-        try:
+        with contextlib.suppress(Exception):
             self.close()
-        except Exception:
-            pass
